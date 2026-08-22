@@ -196,7 +196,16 @@ export class OasisBattleArrivalResolver implements OasisArrivalResolver {
       hiddenCacheLevel: 0,
     });
 
-    await this.writeReport(movement, targetDoc, kind, result, lootResult, oasisOutcome, session);
+    await this.writeReport(
+      movement,
+      targetDoc,
+      kind,
+      result,
+      lootResult,
+      oasisOutcome,
+      event.dueAt,
+      session,
+    );
 
     const attackerSurvived = result.attacker.survivors.some((s) => s.count > 0);
 
@@ -304,7 +313,7 @@ export class OasisBattleArrivalResolver implements OasisArrivalResolver {
       ],
       { session },
     );
-    await this.notificationsService.enqueueForReports(created, session);
+    await this.notificationsService.enqueueForReports(created, event.dueAt, session);
 
     await turnAroundOutboundMovement(
       movement,
@@ -329,6 +338,7 @@ export class OasisBattleArrivalResolver implements OasisArrivalResolver {
     result: ReturnType<typeof resolveBattle>,
     lootResult: LootResult,
     oasisOutcome: BattleContingentOutcome,
+    now: number,
     session: ClientSession,
   ): Promise<void> {
     const created = await this.reportModel.create(
@@ -379,7 +389,7 @@ export class OasisBattleArrivalResolver implements OasisArrivalResolver {
       ],
       { session },
     );
-    await this.notificationsService.enqueueForReports(created, session);
+    await this.notificationsService.enqueueForReports(created, now, session);
   }
 
   // Writes the oasis's surviving defenders and its reduced Food pool — one write, version-

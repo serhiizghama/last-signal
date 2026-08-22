@@ -26,8 +26,15 @@
     "foodCost": "Еда: {{amount}}/ч",
     "netFood": "Итог по еде поселения: {{amount}}/ч",
     "empty": "Юнитов нет",
-    "contingentOwner": "Владелец: {{ownerId}}",
-    "contingentFrom": "Прибыли из: {{settlementId}}",
+    "contingentOwner": "Владелец: {{name}}",
+    "contingentFrom": "Прибыли из: «{{name}}» ({{x}}:{{y}})",
+    "evict": "Выселить",
     "explanation": "Все три группы едят еду этого поселения: марширующая армия продолжает кормиться отсюда, а союзные гарнизоны кормит хозяин поселения, а не их владелец."
+  },
+  "settle": {
+    "foundAction": "Основать новое поселение",
+    "blockedCap": "Достигнут предел поселений — дальнейшее Влияние тут не поможет.",
+    "blockedInfluence": "Не хватает Влияния: {{current}} из {{threshold}} для следующего поселения.",
+    "blockedSettlers": "Нужно {{required}} поселенцев дома, сейчас {{available}}."
   }
 }

@@ -39,6 +39,7 @@ import { Settlement } from '../schemas/settlement.schema';
 import type { TradeOfferDocument } from '../schemas/trade-offer.schema';
 import { TradeOffer } from '../schemas/trade-offer.schema';
 import { SchedulerService } from '../scheduler/scheduler.service';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { MarketExchangeHandler } from './handlers/market-exchange.handler';
 import { TradeOfferExpireHandler } from './handlers/trade-offer-expire.handler';
 
@@ -69,7 +70,10 @@ describe('Market (integration)', () => {
   const config: GameConfig = DEFAULT_CONFIG;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.market }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-market-test');
     // The real 1s timer would race this suite's manual `runOnce()` calls.
     process.env['SCHEDULER_ENABLED'] = 'false';
@@ -99,6 +103,19 @@ describe('Market (integration)', () => {
     movementArriveHandler = moduleRef.get(MovementArriveHandler);
     movementReturnHandler = moduleRef.get(MovementReturnHandler);
     marketExchangeHandler = moduleRef.get(MarketExchangeHandler);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      tradeOfferModel.syncIndexes(),
+      movementModel.syncIndexes(),
+      reportModel.syncIndexes(),
+      eventModel.syncIndexes(),
+      marketExchangeModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {
@@ -255,6 +272,10 @@ describe('Market (integration)', () => {
       .post('/api/market/exchange')
       .set('Cookie', cookie)
       .send(body);
+  }
+
+  function getExchanges(cookie: string[]) {
+    return request(app.getHttpServer()).get('/api/market/exchanges').set('Cookie', cookie);
   }
 
   // Forces the pending `marketExchange` event due and runs the scheduler once — the same
@@ -1816,6 +1837,95 @@ describe('Market (integration)', () => {
       // entirely on the Scrap side, confirming this is a value loss, not resources vanishing
       // from an unrelated ledger entry.
       expect(final?.resources.values.electronics).toBeCloseTo(PLENTY_RESOURCES.electronics, 6);
+    });
+
+    // M3e.6: closes the gap this schema's own `{accountId, status}` index (M3d.4) was added
+    // a step ahead of a reader for. The Market tab's countdown must survive a reload — that
+    // is the entire reason this endpoint exists rather than the client-side workaround it
+    // replaces.
+    describe('GET /api/market/exchanges (M3e.6)', () => {
+      it('lists the caller’s own pending exchange, matching what startExchange itself returned', async () => {
+        const { session, settlement } = await makeTraderWithMarket('raiders');
+        const amount = 800;
+        const started = await postExchange(session.cookie, {
+          fromSettlementId: String(settlement._id),
+          from: 'scrap',
+          to: 'fuel',
+          amount,
+        });
+        expect(started.status).toBe(201);
+
+        const response = await getExchanges(session.cookie);
+        expect(response.status).toBe(200);
+        expect(response.body.exchanges).toHaveLength(1);
+        const listed = response.body.exchanges[0];
+        expect(listed).toMatchObject({
+          id: started.body.id,
+          settlementId: String(settlement._id),
+          from: 'scrap',
+          to: 'fuel',
+          amount,
+          merchantsOccupied: started.body.merchantsOccupied,
+          status: 'pending',
+          startedAt: started.body.startedAt,
+          completesAt: started.body.completesAt,
+        });
+        expect(listed.output).toBeCloseTo(started.body.output as number, 9);
+        expect(typeof response.body.serverTime).toBe('number');
+      });
+
+      it('never lists another account’s pending exchange, even one started at the same moment', async () => {
+        const { session: mine, settlement: mySettlement } = await makeTraderWithMarket('raiders');
+        const { session: theirs, settlement: theirSettlement } =
+          await makeTraderWithMarket('engineers');
+
+        await Promise.all([
+          postExchange(mine.cookie, {
+            fromSettlementId: String(mySettlement._id),
+            from: 'scrap',
+            to: 'fuel',
+            amount: 100,
+          }),
+          postExchange(theirs.cookie, {
+            fromSettlementId: String(theirSettlement._id),
+            from: 'scrap',
+            to: 'fuel',
+            amount: 100,
+          }),
+        ]);
+
+        const response = await getExchanges(mine.cookie);
+        expect(response.status).toBe(200);
+        expect(response.body.exchanges).toHaveLength(1);
+        expect(response.body.exchanges[0].settlementId).toBe(String(mySettlement._id));
+      });
+
+      it('a completed exchange is no longer listed', async () => {
+        const { session, settlement } = await makeTraderWithMarket('raiders');
+        const started = await postExchange(session.cookie, {
+          fromSettlementId: String(settlement._id),
+          from: 'scrap',
+          to: 'fuel',
+          amount: 100,
+        });
+        expect(started.status).toBe(201);
+
+        const beforeComplete = await getExchanges(session.cookie);
+        expect(beforeComplete.body.exchanges).toHaveLength(1);
+
+        await forceExchangeComplete(started.body.id as string);
+
+        const afterComplete = await getExchanges(session.cookie);
+        expect(afterComplete.status).toBe(200);
+        expect(afterComplete.body.exchanges).toHaveLength(0);
+      });
+
+      it('an account with no exchanges at all gets an empty list, not an error', async () => {
+        const { session } = await makeTraderWithMarket('raiders');
+        const response = await getExchanges(session.cookie);
+        expect(response.status).toBe(200);
+        expect(response.body.exchanges).toEqual([]);
+      });
     });
   });
 });

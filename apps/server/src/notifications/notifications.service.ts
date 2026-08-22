@@ -10,6 +10,7 @@ import {
   Notification,
 } from '../schemas/notification.schema';
 import type { ReportDocument } from '../schemas/report.schema';
+import { NotificationDispatchStateService } from './notification-dispatch-state.service';
 import { isNotificationKindEnabled } from './notifications.util';
 
 // The write side of the outbox (§16, `docs/M3_DESIGN_DECISIONS.md`): every trigger site in
@@ -26,6 +27,7 @@ export class NotificationsService {
   constructor(
     @InjectModel(Notification.name) private readonly notificationModel: Model<NotificationDocument>,
     @InjectModel(Account.name) private readonly accountModel: Model<AccountDocument>,
+    private readonly dispatchState: NotificationDispatchStateService,
   ) {}
 
   // Enqueues one outbox row for `accountId`, unless that account has explicitly disabled
@@ -44,10 +46,18 @@ export class NotificationsService {
   // already ran can never retroactively produce that notification — an acceptable trade, since
   // §16 describes toggles as an enable/disable switch for future events, not a filter replayed
   // over history.
+  // `now` — `event.dueAt` from a handler's own call stack (§18's determinism rule), or a
+  // real wall-clock reading from an ordinary command — is used for exactly one thing: the
+  // `dueAt` of a `notificationDispatch` event this call might need to arm (see
+  // `NotificationDispatchStateService.ensureScheduled`, below). It is never read from
+  // `Date.now()` inside this method itself, for the same reason `EventSchedulerService
+  // .scheduleEvent`/`SettlementsService.ensureStarvationSchedule` both take it as a parameter
+  // rather than sampling the clock themselves.
   async enqueue(
     accountId: Types.ObjectId,
     kind: NotificationKind,
     payload: Record<string, unknown>,
+    now: number,
     session: ClientSession,
   ): Promise<void> {
     // Defensive-permissive on a missing account (mirrors every other handler's "settlements/
@@ -61,6 +71,15 @@ export class NotificationsService {
     }
 
     await this.notificationModel.create([{ accountId, kind, payload }], { session });
+
+    // M3e.1's heartbeat-defect fix (`NotificationDispatchStateService`'s own comment has the
+    // full story): ensures a `notificationDispatch` event is pending so this row actually
+    // gets drained, without ever enqueuing a redundant one when the dispatcher is already
+    // armed. Deliberately placed after the row write, not before the toggle check above —
+    // every path that writes a row arms the dispatcher for it, and the early `return` for a
+    // disabled kind (no row written) never reaches this line at all, exactly as it should:
+    // nothing to drain means nothing to arm.
+    await this.dispatchState.ensureScheduled(now, session);
   }
 
   // The one hook every combat-report writer calls (`BattleArrivalResolver`,
@@ -71,6 +90,7 @@ export class NotificationsService {
   // value — so a notification's `reportId` can never disagree with the report it names.
   async enqueueForReports(
     reports: ReadonlyArray<ReportDocument>,
+    now: number,
     session: ClientSession,
   ): Promise<void> {
     for (const report of reports) {
@@ -78,6 +98,7 @@ export class NotificationsService {
         report.accountId,
         NOTIFICATION_KIND_BATTLE_REPORT_ARRIVED,
         { reportId: String(report._id), reportType: report.type },
+        now,
         session,
       );
     }

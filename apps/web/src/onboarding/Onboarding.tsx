@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { useState } from 'react';
+import { DEFAULT_CONFIG, calcInfluence } from '@last-signal/game-core';
 import { useQuery } from '@tanstack/react-query';
 
 import { ApiError } from '../api/client';
@@ -8,8 +9,10 @@ import type { AccountView } from '../api/types';
 import { BaseScreen } from '../base/BaseScreen';
 import type { NavTab } from '../base/BottomNav';
 import { SETTLEMENTS_MINE_KEY } from '../base/settlementCache';
+import { toBuildingLevels } from '../base/settlementSelectors';
 import { ErrorPanel, LoadingPanel } from '../components/StatusPanels';
 import { MapScreen } from '../map/MapScreen';
+import { MarketScreen } from '../market/MarketScreen';
 import { useReportsRealtime } from '../realtime/useReportsRealtime';
 import { ReportsScreen } from '../reports/ReportsScreen';
 import { UnitsScreen } from '../units/UnitsScreen';
@@ -62,6 +65,11 @@ function SettlementGate({ account }: SettlementGateProps): ReactElement {
   // active bottom-nav tab is just local state lifted to the one place that hosts every screen
   // able to show it, not URL state.
   const [activeTab, setActiveTab] = useState<NavTab>('base');
+  // Settle mode (§13/§17, M3e.6): armed by `InfluencePanel`'s found-settlement action on the
+  // Base screen, consumed by `MapScreen`'s legal-tile marking and `SettleForm`. Lives here,
+  // not inside either screen, for the identical reason `activeTab` does — arming it needs to
+  // ALSO switch the active tab to `map`, which only the component that owns both can do.
+  const [settleMode, setSettleMode] = useState(false);
 
   // Mounted once per authenticated session, unconditionally (before the early returns below,
   // per the Rules of Hooks) — `SettlementGate` itself never remounts when `activeTab` changes,
@@ -86,7 +94,13 @@ function SettlementGate({ account }: SettlementGateProps): ReactElement {
 
   if (activeTab === 'map') {
     return (
-      <MapScreen account={account} settlement={firstSettlement} onNavigateTab={setActiveTab} />
+      <MapScreen
+        account={account}
+        settlement={firstSettlement}
+        onNavigateTab={setActiveTab}
+        settleMode={settleMode}
+        onExitSettleMode={() => setSettleMode(false)}
+      />
     );
   }
 
@@ -100,5 +114,34 @@ function SettlementGate({ account }: SettlementGateProps): ReactElement {
     );
   }
 
-  return <BaseScreen settlement={firstSettlement} account={account} onNavigateTab={setActiveTab} />;
+  if (activeTab === 'market') {
+    return (
+      <MarketScreen settlement={firstSettlement} account={account} onNavigateTab={setActiveTab} />
+    );
+  }
+
+  // The ACCOUNT's total Influence/settlement count (§13/§17, M3e.6) — summed across every
+  // settlement in `settlementsQuery.data`, never `firstSettlement.influence` alone
+  // (`SettlementStateView.influence` is one settlement's own `calcInfluence`, which
+  // under-counts the real gate the moment an account owns more than one — see
+  // `computeSettleEligibility`'s own comment). `SettlementGate` is the one place that already
+  // holds the full settlement list, so it is the one place that can compute this correctly.
+  const totalInfluence = calcInfluence(
+    DEFAULT_CONFIG,
+    settlementsQuery.data.map((s) => toBuildingLevels(s.buildings)),
+  );
+
+  return (
+    <BaseScreen
+      settlement={firstSettlement}
+      account={account}
+      onNavigateTab={setActiveTab}
+      totalInfluence={totalInfluence}
+      settlementCount={settlementsQuery.data.length}
+      onEnterSettleMode={() => {
+        setSettleMode(true);
+        setActiveTab('map');
+      }}
+    />
+  );
 }

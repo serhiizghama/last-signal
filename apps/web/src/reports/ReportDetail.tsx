@@ -2,10 +2,30 @@ import type { ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { ReportView } from '../api/types';
-import type { ScoutCombatPayload, ScoutDetectedPayload, ScoutFailedPayload } from './reportPayload';
+import { BuildingDestroyedReportBody } from './BuildingDestroyedReportBody';
+import { DefenseReportBody } from './DefenseReportBody';
+import { OasisRaidReportBody } from './OasisRaidReportBody';
+import { RaidAssaultReportBody } from './RaidAssaultReportBody';
+import type {
+  BuildingDestroyedPayload,
+  DefensePayload,
+  OasisRaidPayload,
+  RaidAssaultPayload,
+  ScoutCombatPayload,
+  ScoutDetectedPayload,
+  ScoutFailedPayload,
+  SettlePayload,
+  StarvationPayload,
+  SupportLossPayload,
+  TradePayload,
+} from './reportPayload';
 import { ScoutDetectedReportBody } from './ScoutDetectedReportBody';
 import { ScoutFailedReportBody } from './ScoutFailedReportBody';
 import { ScoutReportBody } from './ScoutReportBody';
+import { SettleReportBody } from './SettleReportBody';
+import { StarvationReportBody } from './StarvationReportBody';
+import { SupportLossReportBody } from './SupportLossReportBody';
+import { TradeReportBody } from './TradeReportBody';
 
 interface ReportDetailProps {
   report: ReportView;
@@ -38,6 +58,35 @@ export function ReportDetail({ report, onClose }: ReportDetailProps): ReactEleme
       )}
       {report.type === 'scoutDetected' && (
         <ScoutDetectedReportBody payload={report.payload as unknown as ScoutDetectedPayload} />
+      )}
+      {(report.type === 'raid' || report.type === 'assault') && (
+        <RaidAssaultReportBody
+          payload={report.payload as unknown as RaidAssaultPayload}
+          type={report.type}
+        />
+      )}
+      {report.type === 'defense' && (
+        <DefenseReportBody payload={report.payload as unknown as DefensePayload} />
+      )}
+      {report.type === 'supportLoss' && (
+        <SupportLossReportBody payload={report.payload as unknown as SupportLossPayload} />
+      )}
+      {report.type === 'oasisRaid' && (
+        <OasisRaidReportBody payload={report.payload as unknown as OasisRaidPayload} />
+      )}
+      {report.type === 'buildingDestroyed' && (
+        <BuildingDestroyedReportBody
+          payload={report.payload as unknown as BuildingDestroyedPayload}
+        />
+      )}
+      {report.type === 'starvation' && (
+        <StarvationReportBody payload={report.payload as unknown as StarvationPayload} />
+      )}
+      {report.type === 'settle' && (
+        <SettleReportBody payload={report.payload as unknown as SettlePayload} />
+      )}
+      {report.type === 'trade' && (
+        <TradeReportBody payload={report.payload as unknown as TradePayload} />
       )}
     </section>
   );

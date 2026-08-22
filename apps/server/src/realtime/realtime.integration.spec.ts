@@ -15,6 +15,7 @@ import { AppModule } from '../app.module';
 import { SESSION_COOKIE_NAME } from '../auth/auth.constants';
 import { Session } from '../schemas/session.schema';
 import type { SessionDocument } from '../schemas/session.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { RealtimeGateway } from './realtime.gateway';
 
 // Proves the M2b.4 gateway mechanics in isolation from any feature module: handshake auth
@@ -33,7 +34,10 @@ describe('Realtime gateway (integration)', () => {
   const openSockets: ClientSocket[] = [];
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.realtime }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-realtime-test');
     process.env['SCHEDULER_ENABLED'] = 'false';
     process.env['WORLD_NPC_COUNT'] = '0';
@@ -60,6 +64,11 @@ describe('Realtime gateway (integration)', () => {
 
     sessionModel = moduleRef.get(getModelToken(Session.name));
     gateway = moduleRef.get(RealtimeGateway);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await sessionModel.syncIndexes();
   }, 60_000);
 
   afterAll(async () => {

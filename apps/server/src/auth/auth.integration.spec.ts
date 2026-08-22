@@ -12,6 +12,7 @@ import { Account } from '../schemas/account.schema';
 import type { AccountDocument } from '../schemas/account.schema';
 import { Session } from '../schemas/session.schema';
 import type { SessionDocument } from '../schemas/session.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { SESSION_COOKIE_NAME } from './auth.constants';
 
 // Guest auth + sessions end to end (§13 of the M1 design record) against a real MongoDB
@@ -23,7 +24,10 @@ describe('Auth (integration)', () => {
   let sessionModel: Model<SessionDocument>;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.auth }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-auth-test');
     // This suite doesn't exercise NPC seeding — disabling it keeps boot fast and keeps the
     // `accounts` collection limited to the accounts this file itself creates.
@@ -44,6 +48,11 @@ describe('Auth (integration)', () => {
     sessionModel = moduleRef.get(getModelToken(Session.name));
     // Referenced only to prove the DI wiring resolves cleanly end to end; no direct use.
     void moduleRef.get(getConnectionToken());
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([accountModel.syncIndexes(), sessionModel.syncIndexes()]);
   }, 60_000);
 
   afterAll(async () => {

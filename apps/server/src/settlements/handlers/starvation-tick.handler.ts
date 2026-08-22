@@ -339,6 +339,7 @@ export class StarvationTickHandler implements EventHandler {
         report.accountId,
         NOTIFICATION_KIND_TROOPS_STARVING,
         { reportId: String(report._id) },
+        at,
         session,
       );
     }

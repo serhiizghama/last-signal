@@ -1,9 +1,12 @@
-import type { BuildingType, UnitType } from '@last-signal/game-core';
+import type { BuildingType, ResourceKind, UnitType } from '@last-signal/game-core';
 
 import { apiClient } from './client';
 import type {
   AccountView,
+  IncomingMovementsView,
   MapView,
+  MarketExchangesView,
+  MarketExchangeView,
   MovementView,
   RegisterInput,
   ReportsPageView,
@@ -11,6 +14,11 @@ import type {
   SendMovementInput,
   SendScoutsInput,
   SettlementStateView,
+  StationedContingentsView,
+  TradeAcceptView,
+  TradeOfferBoardView,
+  TradeOfferCancelView,
+  TradeOfferView,
 } from './types';
 
 export function fetchMe(signal?: AbortSignal): Promise<AccountView> {
@@ -106,6 +114,46 @@ export function cancelMovement(id: string, signal?: AbortSignal): Promise<Moveme
   return apiClient.post<MovementView>(`/movements/${id}/cancel`, undefined, signal);
 }
 
+/** Mirrors `RecallMovementDto` (§8, M3c.6): issued by the contingent's OWNER, naming their own origin settlement and the host that's currently holding it. */
+export interface RecallContingentInput {
+  hostSettlementId: string;
+  fromSettlementId: string;
+}
+
+export function recallContingent(
+  input: RecallContingentInput,
+  signal?: AbortSignal,
+): Promise<MovementView> {
+  return apiClient.post<MovementView>('/movements/recall', input, signal);
+}
+
+/** Mirrors `EvictMovementDto` (§8, M3c.6): issued by the HOST (resolved server-side from the session), naming somebody else's contingent by its owner/origin pair. */
+export interface EvictContingentInput {
+  hostSettlementId: string;
+  ownerAccountId: string;
+  fromSettlementId: string;
+}
+
+export function evictContingent(
+  input: EvictContingentInput,
+  signal?: AbortSignal,
+): Promise<MovementView> {
+  return apiClient.post<MovementView>('/movements/evict', input, signal);
+}
+
+// M3c.8/§12: everything currently inbound to any of the caller's own settlements, tiered by
+// each target's own Radio Tower level — see `IncomingMovementsView`'s own comment.
+export function fetchIncomingMovements(signal?: AbortSignal): Promise<IncomingMovementsView> {
+  return apiClient.get<IncomingMovementsView>('/movements/incoming', signal);
+}
+
+// M3e.4/§8: the caller's OWN contingents stationed at someone else's settlement — see
+// `StationedContingentsView`'s own comment for why this is a genuinely separate,
+// ownership-asymmetric view from a settlement's own `stationedTroops` field.
+export function fetchStationedContingents(signal?: AbortSignal): Promise<StationedContingentsView> {
+  return apiClient.get<StationedContingentsView>('/movements/stationed', signal);
+}
+
 export interface FetchReportsParams {
   cursor?: string;
   limit?: number;
@@ -130,4 +178,71 @@ export function fetchReports(
 // `ReportsService.getAndMarkRead`'s own comment for why there is no separate mark-read route.
 export function fetchReport(id: string, signal?: AbortSignal): Promise<ReportView> {
   return apiClient.get<ReportView>(`/reports/${id}`, signal);
+}
+
+/** One side of an offer's body (§14) — mirrors `TradeOfferSideDto`/`CreateOfferDto`'s shape exactly. */
+export interface TradeOfferSideInput {
+  resource: ResourceKind;
+  amount: number;
+}
+
+export interface CreateOfferInput {
+  fromSettlementId: string;
+  give: TradeOfferSideInput;
+  want: TradeOfferSideInput;
+}
+
+// The board (§14, M3e.6): every open offer, newest first, each already flagged as the
+// caller's own — see `TradeOfferBoardView`'s own comment. Deliberately the one market route
+// with no ownership check (`MarketController`'s own comment: "offers are public").
+export function fetchMarketOffers(signal?: AbortSignal): Promise<TradeOfferBoardView> {
+  return apiClient.get<TradeOfferBoardView>('/market/offers', signal);
+}
+
+export function createOffer(
+  input: CreateOfferInput,
+  signal?: AbortSignal,
+): Promise<TradeOfferView> {
+  return apiClient.post<TradeOfferView>('/market/offers', input, signal);
+}
+
+// Owner only (enforced server-side) — the response carries what was actually refunded and
+// what was lost to the storage clamp (owner decision F), so a synchronous caller can show the
+// clamp without a second round trip.
+export function cancelOffer(id: string, signal?: AbortSignal): Promise<TradeOfferCancelView> {
+  return apiClient.post<TradeOfferCancelView>(`/market/offers/${id}/cancel`, undefined, signal);
+}
+
+export interface AcceptOfferInput {
+  fromSettlementId: string;
+}
+
+export function acceptOffer(
+  id: string,
+  input: AcceptOfferInput,
+  signal?: AbortSignal,
+): Promise<TradeAcceptView> {
+  return apiClient.post<TradeAcceptView>(`/market/offers/${id}/accept`, input, signal);
+}
+
+export interface StartExchangeInput {
+  fromSettlementId: string;
+  from: ResourceKind;
+  to: ResourceKind;
+  amount: number;
+}
+
+// The world exchange (§14, M3d.4) — no counterparty, nothing travels the map.
+export function startExchange(
+  input: StartExchangeInput,
+  signal?: AbortSignal,
+): Promise<MarketExchangeView> {
+  return apiClient.post<MarketExchangeView>('/market/exchange', input, signal);
+}
+
+// M3e.6, §14: the caller's own in-progress exchanges — what `ExchangeForm`'s countdown polls
+// so a pending exchange survives a tab switch or a reload, rather than living only in the
+// component state a `startExchange` mutation's own response would otherwise be held in.
+export function fetchMarketExchanges(signal?: AbortSignal): Promise<MarketExchangesView> {
+  return apiClient.get<MarketExchangesView>('/market/exchanges', signal);
 }

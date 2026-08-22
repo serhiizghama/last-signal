@@ -27,6 +27,7 @@ import type { SettlementDocument } from '../schemas/settlement.schema';
 import type { WorldDocument } from '../schemas/world.schema';
 import { World } from '../schemas/world.schema';
 import { PLACEMENT_RNG } from '../placement/placement.tokens';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { STARTING_RESOURCES } from './settlements.constants';
 
 // A fake `PlacementRng` that serves `values` in order, then falls back to real randomness
@@ -62,7 +63,10 @@ describe('Settlement creation (integration)', () => {
   let oasisModel: Model<OasisDocument>;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.settlementCreation }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-settlement-creation-test');
     // NPC seeding is covered by its own suite (`npc/npc-seeder.integration.spec.ts`) — this
     // one's placement-annulus/property assertions assume the settlement count is exactly the
@@ -90,6 +94,18 @@ describe('Settlement creation (integration)', () => {
     sessionModel = moduleRef.get(getModelToken(Session.name));
     worldModel = moduleRef.get(getModelToken(World.name));
     oasisModel = moduleRef.get(getModelToken(Oasis.name));
+
+    // `Settlement`'s unique `{x, y}` index is what the "two concurrent creates" race test
+    // below depends on — see `world.integration.spec.ts`'s beforeAll for why this needs an
+    // explicit sync: Mongoose builds it in the background, and `app.init()` doesn't wait for
+    // that to finish.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      sessionModel.syncIndexes(),
+      worldModel.syncIndexes(),
+      oasisModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {

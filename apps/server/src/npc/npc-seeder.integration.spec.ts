@@ -32,6 +32,7 @@ import { Settlement } from '../schemas/settlement.schema';
 import type { WorldDocument } from '../schemas/world.schema';
 import { World } from '../schemas/world.schema';
 import { toTroopCounts } from '../settlements/settlements.util';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { WORLD_SINGLETON_KEY } from '../world/world.constants';
 import { WorldService } from '../world/world.service';
 import { pickNpcBand } from './npc-generator';
@@ -59,7 +60,10 @@ describe('NPC seeding (integration)', () => {
   let humanSettlementId: string;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.npcSeeder }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-npc-seeder-test');
 
     moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -78,6 +82,17 @@ describe('NPC seeding (integration)', () => {
     oasisModel = moduleRef.get(getModelToken(Oasis.name));
     npcSeederService = moduleRef.get(NpcSeederService);
     worldService = moduleRef.get(WorldService);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns. Covers the later `resetToUnseeded` + `seedIfNeeded` calls below, not the very
+    // first seed `app.init()` already triggered.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      worldModel.syncIndexes(),
+      oasisModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {

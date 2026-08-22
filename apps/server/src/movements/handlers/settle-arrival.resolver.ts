@@ -194,7 +194,7 @@ export class SettleArrivalResolver implements TileArrivalResolver {
     // sequence is simply "create the new settlement first (the operation that can fail),
     // then account for the Settlers at the origin (the operation that cannot, once the first
     // one has already committed within this same transaction)".
-    await this.writeReport(movement, newSettlement, true, undefined, session);
+    await this.writeReport(movement, newSettlement, true, undefined, event.dueAt, session);
     await this.consumeSettlersAtOrigin(movement, originDoc, session);
 
     // §13: "The 3 Settlers are consumed" — no return leg, ever, on a successful founding.
@@ -223,7 +223,7 @@ export class SettleArrivalResolver implements TileArrivalResolver {
     reason: SettleFailureReason,
     session: ClientSession,
   ): Promise<void> {
-    await this.writeReport(movement, undefined, false, reason, session);
+    await this.writeReport(movement, undefined, false, reason, event.dueAt, session);
     await turnAroundOutboundMovement(
       movement,
       event,
@@ -242,6 +242,7 @@ export class SettleArrivalResolver implements TileArrivalResolver {
     newSettlement: SettlementDocument | undefined,
     founded: boolean,
     reason: SettleFailureReason | undefined,
+    now: number,
     session: ClientSession,
   ): Promise<void> {
     const [created] = await this.reportModel.create(
@@ -275,6 +276,7 @@ export class SettleArrivalResolver implements TileArrivalResolver {
           reportId: String(created._id),
           ...(newSettlement ? { newSettlementId: String(newSettlement._id) } : {}),
         },
+        now,
         session,
       );
     }

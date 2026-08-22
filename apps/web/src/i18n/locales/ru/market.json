@@ -1,0 +1,39 @@
+{
+  "screen": {
+    "title": "Рынок"
+  },
+  "createOffer": {
+    "title": "Новое предложение",
+    "merchantNote": "Ресурсы списываются сразу, но торговцы не заняты, пока предложение никто не принял.",
+    "giveLabel": "Отдаёте",
+    "giveAmountLabel": "Количество (отдаёте)",
+    "wantLabel": "Хотите получить",
+    "wantAmountLabel": "Количество (хотите получить)",
+    "ratioPreview": "Ценность отдаваемого: {{giveValue}}. Ценность желаемого: {{wantValue}}. Допустимое соотношение: от 1:{{maxRatio}} до {{maxRatio}}:1.",
+    "submit": "Выставить предложение"
+  },
+  "board": {
+    "title": "Доска предложений",
+    "loading": "Загрузка предложений…",
+    "empty": "Открытых предложений пока нет.",
+    "trade": "Отдаёт {{giveAmount}} {{giveResource}} за {{wantAmount}} {{wantResource}}",
+    "origin": "Из поселения на {{coords}} · {{owner}}",
+    "expiresIn": "Истекает через {{duration}}",
+    "mineBadge": "Ваше предложение",
+    "expiryRefundNote": "Если предложение истечёт, ресурсы вернутся полностью (с учётом лимита склада).",
+    "cancel": "Отменить предложение",
+    "accept": "Принять предложение"
+  },
+  "exchangeForm": {
+    "title": "Мировой обменник",
+    "merchantAvailability": "Свободно торговцев: {{free}} из {{total}}",
+    "fromLabel": "Отдать",
+    "toLabel": "Получить",
+    "amountLabel": "Количество",
+    "outputPreview": "Вы получите: {{output}} {{to}}",
+    "spreadLoss": "Комиссия обменника {{percent}}% — потеря ценности: {{lossValue}}",
+    "submit": "Обменять",
+    "pending": "Обмен {{amount}} → {{output}} {{to}} (из {{from}}) в процессе",
+    "completesIn": "Завершится через {{duration}}"
+  }
+}

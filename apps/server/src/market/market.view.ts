@@ -101,10 +101,11 @@ export interface TradeAcceptView {
   accepterToOffererMovementId: string;
 }
 
-// The world exchange (§14, M3d.4) — what `POST /api/market/exchange` returns and what a
-// future Market tab (M3e) reads to render "exchange in progress" with a countdown. Like
-// `TradeOfferView`, the client's countdown is driven from `serverTime` + `completesAt`, run
-// locally, never the client's own clock.
+// The world exchange (§14, M3d.4) — what `POST /api/market/exchange` returns AND what
+// `GET /api/market/exchanges` (M3e.6) lists, so the Market tab renders "exchange in progress"
+// with a countdown that survives a reload rather than only a fresh POST response held in
+// component state. Like `TradeOfferView`, the client's countdown is driven from `serverTime`
+// + `completesAt`, run locally, never the client's own clock.
 export interface MarketExchangeView {
   id: string;
   settlementId: string;
@@ -138,4 +139,13 @@ export function toMarketExchangeView(doc: MarketExchangeDocument, now: number): 
     completesAt: doc.completesAt,
     serverTime: now,
   };
+}
+
+// The Market tab's own read (M3e.6): what `GET /api/market/exchanges` returns — every
+// PENDING exchange the caller's account owns, across every settlement it owns. `completed`
+// exchanges are never listed (`MarketService.listExchanges`'s own comment) — once
+// `MarketExchangeHandler` has credited the output there is nothing left to count down to.
+export interface MarketExchangesView {
+  exchanges: MarketExchangeView[];
+  serverTime: number;
 }

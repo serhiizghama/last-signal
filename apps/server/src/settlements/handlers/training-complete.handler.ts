@@ -144,6 +144,7 @@ export class TrainingCompleteHandler implements EventHandler {
         doc.accountId,
         NOTIFICATION_KIND_TRAINING_COMPLETE,
         { settlementId: String(doc._id), unitType: item.unitType, totalCount: item.totalCount },
+        event.dueAt,
         session,
       );
     }

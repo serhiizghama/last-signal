@@ -1,14 +1,25 @@
 import type { ReactElement } from 'react';
 import type { UnitType } from '@last-signal/game-core';
 import { DEFAULT_CONFIG, calcTroopFoodUpkeepPerHour } from '@last-signal/game-core';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
+import { evictContingent } from '../api/endpoints';
 import type {
   SettlementStateView,
   SettlementStationedContingentView,
   SettlementTroopView,
 } from '../api/types';
+import { SETTLEMENTS_MINE_KEY } from '../base/settlementCache';
 import { toTroopCounts } from '../base/settlementSelectors';
+import { ErrorPanel } from '../components/StatusPanels';
+
+/** The merge key a contingent is identified by everywhere — the host's document, the recall/evict commands, and this component's own "which row is mid-mutation" tracking (mirrors `settlements.util.ts`'s server-side `stationedContingentKey`). */
+function contingentKey(
+  c: Pick<SettlementStationedContingentView, 'ownerAccountId' | 'fromSettlementId'>,
+): string {
+  return `${c.ownerAccountId}:${c.fromSettlementId}`;
+}
 
 interface TroopGroupListProps {
   troops: readonly SettlementTroopView[];
@@ -37,25 +48,42 @@ function TroopGroupList({ troops }: TroopGroupListProps): ReactElement {
 
 interface ContingentRowProps {
   contingent: SettlementStationedContingentView;
+  onEvict: () => void;
+  isEvicting: boolean;
 }
 
-/** One foreign contingent, tagged with its owner and origin (§3/§8) — each pays its own Food line so the host can see exactly what a given guest costs before deciding whether to evict it (§3's mitigation). */
-function ContingentRow({ contingent }: ContingentRowProps): ReactElement {
+/**
+ * One foreign contingent, tagged with its owner and origin (§3/§8) — named now (M3e.2's own
+ * debt, closed here: `ownerName`/`fromSettlementName`/`X`/`Y` resolved server-side, see
+ * `SettlementStationedContingentView`'s own comment), not raw ObjectIds. Each pays its own
+ * Food line so the host can see exactly what a given guest costs, and carries the evict
+ * button (§3's mitigation for the support-griefing edge) right where that cost is visible —
+ * the host's only lever against a guest that's eating their Food.
+ */
+function ContingentRow({ contingent, onEvict, isEvicting }: ContingentRowProps): ReactElement {
   const { t } = useTranslation('military');
+  const { t: tCommon } = useTranslation();
   const foodPerHour = calcTroopFoodUpkeepPerHour(DEFAULT_CONFIG, toTroopCounts(contingent.troops));
 
   return (
     <li className="army-overview__contingent">
       <p className="screen__description">
-        {t('overview.contingentOwner', { ownerId: contingent.ownerAccountId })}
+        {t('overview.contingentOwner', { name: contingent.ownerName })}
       </p>
       <p className="screen__description">
-        {t('overview.contingentFrom', { settlementId: contingent.fromSettlementId })}
+        {t('overview.contingentFrom', {
+          name: contingent.fromSettlementName,
+          x: contingent.fromSettlementX,
+          y: contingent.fromSettlementY,
+        })}
       </p>
       <TroopGroupList troops={contingent.troops} />
       <span className="army-overview__food">
         {t('overview.foodCost', { amount: foodPerHour.toLocaleString('ru-RU') })}
       </span>
+      <button type="button" className="button" disabled={isEvicting} onClick={onEvict}>
+        {isEvicting ? tCommon('actions.submitting') : t('overview.evict')}
+      </button>
     </li>
   );
 }
@@ -79,6 +107,7 @@ interface ArmyOverviewProps {
  */
 export function ArmyOverview({ settlement }: ArmyOverviewProps): ReactElement {
   const { t } = useTranslation('military');
+  const queryClient = useQueryClient();
 
   const homeTroops = toTroopCounts(settlement.troops);
   const awayTroops = toTroopCounts(settlement.awayTroops);
@@ -88,6 +117,23 @@ export function ArmyOverview({ settlement }: ArmyOverviewProps): ReactElement {
   const homeFoodPerHour = calcTroopFoodUpkeepPerHour(DEFAULT_CONFIG, homeTroops);
   const awayFoodPerHour = calcTroopFoodUpkeepPerHour(DEFAULT_CONFIG, awayTroops);
   const stationedFoodPerHour = calcTroopFoodUpkeepPerHour(DEFAULT_CONFIG, stationedTroops);
+
+  // §3/§8: the host's own eviction lever. The response is a `MovementView` (the freshly
+  // created returning movement), not a settlement snapshot — same "invalidate rather than
+  // patch by hand" convention `AttackForm`/`MovementsOverlay` already use for their own
+  // movement-command mutations — so the evicted contingent (and the Food it was costing)
+  // simply disappears the next time this settlement is fetched.
+  const evictMutation = useMutation({
+    mutationFn: (contingent: SettlementStationedContingentView) =>
+      evictContingent({
+        hostSettlementId: settlement.id,
+        ownerAccountId: contingent.ownerAccountId,
+        fromSettlementId: contingent.fromSettlementId,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SETTLEMENTS_MINE_KEY });
+    },
+  });
 
   return (
     <section className="panel army-overview">
@@ -118,12 +164,19 @@ export function ArmyOverview({ settlement }: ArmyOverviewProps): ReactElement {
           <ul className="army-overview__contingents">
             {settlement.stationedTroops.map((contingent) => (
               <ContingentRow
-                key={`${contingent.ownerAccountId}:${contingent.fromSettlementId}`}
+                key={contingentKey(contingent)}
                 contingent={contingent}
+                onEvict={() => evictMutation.mutate(contingent)}
+                isEvicting={
+                  evictMutation.isPending &&
+                  evictMutation.variables !== undefined &&
+                  contingentKey(evictMutation.variables) === contingentKey(contingent)
+                }
               />
             ))}
           </ul>
         )}
+        {evictMutation.isError && <ErrorPanel error={evictMutation.error} />}
         <span className="army-overview__food army-overview__food--total">
           {t('overview.foodCost', { amount: stationedFoodPerHour.toLocaleString('ru-RU') })}
         </span>

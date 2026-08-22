@@ -50,6 +50,7 @@ import type { ReportDocument } from '../schemas/report.schema';
 import { Settlement } from '../schemas/settlement.schema';
 import type { SettlementDocument } from '../schemas/settlement.schema';
 import { SchedulerService } from '../scheduler/scheduler.service';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { BuildCompleteHandler } from './handlers/build-complete.handler';
 import { StarvationTickHandler } from './handlers/starvation-tick.handler';
 import { TrainingCompleteHandler } from './handlers/training-complete.handler';
@@ -93,7 +94,10 @@ describe('Settlements (integration)', () => {
   );
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.settlements }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-settlements-test');
     // The real 1s timer would race this suite's manual `runOnce()` calls.
     process.env['SCHEDULER_ENABLED'] = 'false';
@@ -119,6 +123,16 @@ describe('Settlements (integration)', () => {
     trainingCompleteHandler = moduleRef.get(TrainingCompleteHandler);
     starvationTickHandler = moduleRef.get(StarvationTickHandler);
     activeBuildSlots = moduleRef.get(ACTIVE_BUILD_SLOTS);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      eventModel.syncIndexes(),
+      reportModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {
@@ -581,6 +595,47 @@ describe('Settlements (integration)', () => {
 
     const doneEvent = await eventModel.findById(scheduledEvent?._id);
     expect(doneEvent?.status).toBe('done');
+  });
+
+  // M3e.4 (§17): closes the M3e.2 debt — `SettlementStationedContingentView` now resolves the
+  // contingent owner's name and the origin settlement's name/coordinates, batch-joined by
+  // `SettlementsService.resolveStationedContingentNames`, extending this file's own
+  // view-shape coverage above rather than replacing it. The raw ids stay on the view
+  // unchanged (`MovementsService.recallSupport`/`.evictSupport` are keyed by them) — this
+  // only asserts the four NEW fields resolve correctly, alongside the existing ones.
+  it('stationed contingent view: resolves the owner name and the origin settlement name/coordinates, without dropping the raw ids', async () => {
+    const { accountId, cookie } = await createGuestSession();
+    const supporter = await createGuestSession();
+    const originSettlementId = await seedSettlement(supporter.accountId);
+    const originDoc = await settlementModel.findById(originSettlementId);
+    expect(originDoc).not.toBeNull();
+    if (!originDoc) throw new Error('unreachable');
+    const supporterAccount = await accountModel.findById(supporter.accountId);
+    expect(supporterAccount).not.toBeNull();
+    if (!supporterAccount) throw new Error('unreachable');
+
+    const settlementId = await seedSettlement(accountId, {
+      stationedTroops: [
+        {
+          ownerAccountId: supporter.accountId,
+          fromSettlementId: new Types.ObjectId(originSettlementId),
+          troops: [{ unitType: 'exoTrooper', count: 3 }],
+        },
+      ],
+    });
+
+    const state = await getState(settlementId, cookie);
+    expect(state.status).toBe(200);
+    expect(state.body.stationedTroops).toHaveLength(1);
+    const contingent = state.body.stationedTroops[0];
+    // Raw ids: unchanged, still present (the recall/evict commands are keyed by them).
+    expect(contingent.ownerAccountId).toBe(String(supporter.accountId));
+    expect(contingent.fromSettlementId).toBe(originSettlementId);
+    // Resolved names: NEW in this step.
+    expect(contingent.ownerName).toBe(supporterAccount.name);
+    expect(contingent.fromSettlementName).toBe(originDoc.name);
+    expect(contingent.fromSettlementX).toBe(originDoc.x);
+    expect(contingent.fromSettlementY).toBe(originDoc.y);
   });
 
   // M3d.4 (§14): `SettlementStateView.merchantsTotal`/`merchantsBusy`, extending this file's

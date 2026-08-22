@@ -61,8 +61,17 @@ import {
   toPlainUnitCounts,
 } from './movements.util';
 import type { UnitCountEntry } from './movements.util';
-import type { IncomingMovementsView, IncomingMovementView, MovementView } from './movements.view';
-import { toIncomingMovementView, toMovementView } from './movements.view';
+import type {
+  IncomingMovementsView,
+  IncomingMovementView,
+  MovementView,
+  StationedContingentsView,
+} from './movements.view';
+import {
+  toIncomingMovementView,
+  toMovementView,
+  toStationedContingentSummaryView,
+} from './movements.view';
 
 // Implements the `sendMovement`/`cancelMovement`/`listMine` command flow end to end (M2b.3,
 // widened in M3c.3 from scout-only to `scout`/`raid`/`assault`/`support` —
@@ -655,6 +664,7 @@ export class MovementsService {
           // for, just in the opposite direction (widening out to storage instead of narrowing
           // in from it).
           payload as unknown as Record<string, unknown>,
+          now,
           session,
         );
       }
@@ -1224,6 +1234,82 @@ export class MovementsService {
     }
 
     return { movements: views, serverTime: now };
+  }
+
+  // `GET /api/movements/stationed` (M3e.4, §8): every one of the CALLER'S OWN contingents
+  // currently stationed at someone ELSE's settlement — see `StationedContingentSummaryView`'s
+  // own comment for why this is a genuinely separate, ownership-asymmetric view from
+  // `SettlementStateView.stationedTroops` rather than a filtered slice of it.
+  //
+  // Read-only: no transaction, no settling of resource accrual — like `listIncoming`, this
+  // endpoint mutates nothing and needs no Food/resource numbers, only names and troop counts.
+  //
+  // Queried directly off the live `stationedTroops` arrays (not derived from movement
+  // history, and deliberately replacing an earlier client-side workaround that was): each
+  // array entry is already the merged, current-truth contingent
+  // (`SupportArrivalResolver`/`stationedContingentKey` — two support sends from the same
+  // origin to the same host merge into ONE entry), so once a contingent is actually recalled
+  // or evicted it simply stops appearing here — no dedup, no staleness, no "was this already
+  // gone" guessing the way reverse-engineering it from `done` movements required.
+  async listStationed(accountId: Types.ObjectId): Promise<StationedContingentsView> {
+    // Every settlement (anyone's) that hosts at least one contingent owned by the caller —
+    // MongoDB's dot-path array query matches a document if ANY element of `stationedTroops`
+    // has this `ownerAccountId`, so a host doc can appear here even if most of its other
+    // contingents belong to different owners entirely.
+    const hostDocs = await this.settlementModel.find(
+      { 'stationedTroops.ownerAccountId': accountId },
+      'name x y accountId stationedTroops',
+    );
+    if (hostDocs.length === 0) {
+      return { contingents: [] };
+    }
+
+    // Flatten to just the caller's OWN entries within each matched host — the query above
+    // only narrows which HOST documents matched, not which entries inside them are the
+    // caller's (a host can carry contingents from several different owners at once).
+    const ownEntries = hostDocs.flatMap((host) =>
+      host.stationedTroops
+        .filter((contingent) => contingent.ownerAccountId.equals(accountId))
+        .map((contingent) => ({ host, contingent })),
+    );
+
+    // Host owners + origin settlement names, resolved as two batched queries joined in
+    // memory — the same `MapService.getMapView` pattern Deliverable 1's
+    // `resolveStationedContingentNames` already follows, applied here to the OWNER's side of
+    // the same relationship. `fromSettlementId` always names one of the CALLER's OWN
+    // settlements (nobody but the owner can be the `ownerAccountId` tag on a contingent), but
+    // is still resolved through the batch rather than assumed, so a caller with several
+    // settlements gets the right name for whichever one actually sent each contingent.
+    const hostOwnerIds = [...new Set(hostDocs.map((host) => String(host.accountId)))];
+    const originIds = [...new Set(ownEntries.map((e) => String(e.contingent.fromSettlementId)))];
+    const [hostOwners, origins] = await Promise.all([
+      this.accountModel.find({ _id: { $in: hostOwnerIds } }, 'name'),
+      this.settlementModel.find({ _id: { $in: originIds } }, 'name'),
+    ]);
+    const hostOwnerNameById = new Map(hostOwners.map((a) => [String(a._id), a.name]));
+    const originNameById = new Map(origins.map((s) => [String(s._id), s.name]));
+
+    const contingents = ownEntries.map(({ host, contingent }) => {
+      const fromSettlementId = String(contingent.fromSettlementId);
+      return toStationedContingentSummaryView(
+        {
+          id: String(host._id),
+          name: host.name,
+          x: host.x,
+          y: host.y,
+          ownerAccountId: String(host.accountId),
+          // Same "never fail a read model over one stale row" fallback
+          // `resolveStationedContingentNames` already uses — unreachable in practice (accounts
+          // are never deleted, v1), kept for the same defensive reason.
+          ownerName: hostOwnerNameById.get(String(host.accountId)) ?? String(host.accountId),
+        },
+        fromSettlementId,
+        originNameById.get(fromSettlementId) ?? fromSettlementId,
+        contingent.troops.map((t) => ({ unitType: t.unitType, count: t.count })),
+      );
+    });
+
+    return { contingents };
   }
 
   private assertValidSettlementId(settlementId: string): void {

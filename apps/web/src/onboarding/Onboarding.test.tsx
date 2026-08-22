@@ -43,6 +43,8 @@ function settlementFor(account: AccountView): SettlementStateView {
     stationedTroops: [],
     trainingQueue: [],
     influence: 0,
+    merchantsTotal: 0,
+    merchantsBusy: 0,
     serverTime: 0,
   };
 }
@@ -119,6 +121,11 @@ describe('Onboarding', () => {
           return Promise.resolve(
             jsonResponse({ reports: [], nextCursor: null, unreadCount: 0, serverTime: 0 }),
           );
+        }
+        // `IncomingPanel` (M3e.4), also reached once the flow lands on the base screen —
+        // irrelevant to this walkthrough, kept stable/empty.
+        if (url === '/api/movements/incoming') {
+          return Promise.resolve(jsonResponse({ movements: [], serverTime: 0 }));
         }
         return Promise.reject(new Error(`Unhandled request: ${method} ${url}`));
       }),

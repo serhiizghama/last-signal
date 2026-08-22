@@ -6,16 +6,30 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { AppModule } from '../app.module';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 
 // A real one-node replica set, exactly like docker-compose.yml's dev Mongo —
 // AppModule now wires up DatabaseModule, so booting it needs somewhere to
 // connect. `MONGODB_URI` is read by ConfigService, same as at runtime.
+//
+// Every integration spec in this suite runs its own `MongoMemoryReplSet` (a single shared
+// one was tried and reverted — it turned one primary into a bottleneck for 15 files' worth
+// of concurrent transactions/change-streams/pools, which measurably increased flakiness
+// rather than reducing it). What DOES need fixing is the self-collision: `mongodb-memory-
+// server` picks a random free port and only binds it a moment later, so 15 instances
+// starting at once occasionally drew the same one (`StdoutInstanceError: Port "..." already
+// in use`). `MONGO_REPL_SET_PORT` (`src/test/mongo-repl-set-ports.ts`) gives every spec a
+// distinct, fixed port instead, removing that collision by construction while keeping each
+// spec's own, fully isolated instance.
 describe('Health (integration)', () => {
   let app: INestApplication;
   let replSet: MongoMemoryReplSet;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.health }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-health-test');
     // This suite doesn't exercise NPC seeding — disabling it keeps boot fast.
     process.env['WORLD_NPC_COUNT'] = '0';

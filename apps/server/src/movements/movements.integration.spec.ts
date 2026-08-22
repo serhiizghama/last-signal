@@ -60,6 +60,7 @@ import { Settlement } from '../schemas/settlement.schema';
 import { OasisService } from '../oasis/oasis.service';
 import { SchedulerService } from '../scheduler/scheduler.service';
 import { STARTING_RESOURCES } from '../settlements/settlements.constants';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { stationedContingentKey } from '../settlements/settlements.util';
 import { WorldService } from '../world/world.service';
 import { MovementArriveHandler } from './handlers/movement-arrive.handler';
@@ -92,7 +93,10 @@ describe('Movements (integration)', () => {
   const config: GameConfig = DEFAULT_CONFIG;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.movements }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-movements-test');
     // The real 1s timer would race this suite's manual `runOnce()` calls.
     process.env['SCHEDULER_ENABLED'] = 'false';
@@ -120,6 +124,18 @@ describe('Movements (integration)', () => {
     movementReturnHandler = moduleRef.get(MovementReturnHandler);
     worldService = moduleRef.get(WorldService);
     oasisService = moduleRef.get(OasisService);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      movementModel.syncIndexes(),
+      reportModel.syncIndexes(),
+      eventModel.syncIndexes(),
+      oasisModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {
@@ -3508,6 +3524,19 @@ describe('Movements (integration)', () => {
           6,
         );
 
+        // M3e.4: the arrived contingent's owner/origin names are resolved on the HOST's own
+        // view, not just the raw ids `hostDoc.stationedTroops` already asserted above —
+        // extends this test's existing coverage rather than a separate one, since it's the
+        // exact same arrival this test already drives end to end.
+        const supporterAccount = await accountModel.findById(supporter.accountId);
+        expect(supporterAccount).not.toBeNull();
+        if (!supporterAccount) throw new Error('unreachable');
+        const hostContingent = hostAfter.body.stationedTroops[0];
+        expect(hostContingent.ownerName).toBe(supporterAccount.name);
+        expect(hostContingent.fromSettlementName).toBe(supporterSettlement.name);
+        expect(hostContingent.fromSettlementX).toBe(supporterSettlement.x);
+        expect(hostContingent.fromSettlementY).toBe(supporterSettlement.y);
+
         const supporterAfter = await getSettlement(
           supporter.cookie,
           String(supporterSettlement._id),
@@ -5849,6 +5878,125 @@ describe('Movements (integration)', () => {
       expect(winnerReport?.payload['founded']).toBe(true);
       expect(loserReport?.payload['founded']).toBe(false);
       expect(loserReport?.payload['reason']).toBe('tileOccupied');
+    });
+  });
+
+  // M3e.4, §8: `GET /api/movements/stationed` — the caller's OWN contingents stationed
+  // elsewhere, replacing a client-side workaround (deriving "recallable" from `done` support
+  // movements) that could show a phantom row for a contingent already recalled/evicted. This
+  // endpoint queries the live `stationedTroops` arrays directly, so there is nothing to go
+  // stale: once a contingent is gone, it simply isn't in the response.
+  describe('M3e.4: GET /api/movements/stationed — the owner’s own view of contingents stationed elsewhere', () => {
+    function postStationed(cookie: string[]) {
+      return request(app.getHttpServer()).get('/api/movements/stationed').set('Cookie', cookie);
+    }
+
+    function postRecall(cookie: string[], body: Record<string, unknown>) {
+      return request(app.getHttpServer())
+        .post('/api/movements/recall')
+        .set('Cookie', cookie)
+        .send(body);
+    }
+
+    // Mirrors `M3c.6`'s own identically-named helper (scoped there, not visible here) —
+    // sends a `support` movement and force-arrives it in one step, since every test below
+    // cares about the arrived state.
+    async function sendAndArriveSupport(
+      cookie: string[],
+      fromSettlementId: string,
+      target: { x: number; y: number },
+      troops: Array<{ unitType: string; count: number }>,
+    ): Promise<string> {
+      const response = await postSend(cookie, {
+        type: 'support',
+        fromSettlementId,
+        target,
+        units: troops,
+      });
+      expect(response.status).toBe(201);
+      const movementId = response.body.id as string;
+      await forceArrive(movementId);
+      return movementId;
+    }
+
+    it('returns an empty list for a caller with no stationed contingents anywhere', async () => {
+      const { cookie } = await createGuestSession();
+
+      const response = await postStationed(cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body.contingents).toEqual([]);
+    });
+
+    it('resolves host name/coordinates, the host owner’s name, and the origin settlement’s name — and, when the same host also carries a DIFFERENT owner’s contingent, returns only the caller’s own', async () => {
+      const owner = await createGuestSession();
+      const otherOwner = await createGuestSession();
+      const host = await createGuestSession();
+
+      const ownerOrigin = await seedSettlementAt(owner.accountId, 0, 0, {
+        troops: [{ unitType: 'brute', count: 5 }],
+      });
+      const otherOrigin = await seedSettlementAt(otherOwner.accountId, 1, 1, {
+        troops: [{ unitType: 'brute', count: 5 }],
+      });
+      const hostSettlement = await seedSettlementAt(host.accountId, 5, 5);
+
+      await sendAndArriveSupport(owner.cookie, String(ownerOrigin._id), { x: 5, y: 5 }, [
+        { unitType: 'brute', count: 5 },
+      ]);
+      await sendAndArriveSupport(otherOwner.cookie, String(otherOrigin._id), { x: 5, y: 5 }, [
+        { unitType: 'brute', count: 5 },
+      ]);
+
+      // Sanity on the fixture: the host really does carry BOTH contingents.
+      const hostDoc = await settlementModel.findById(hostSettlement._id);
+      expect(hostDoc?.stationedTroops).toHaveLength(2);
+
+      const response = await postStationed(owner.cookie);
+      expect(response.status).toBe(200);
+      expect(response.body.contingents).toHaveLength(1);
+      const contingent = response.body.contingents[0];
+      expect(contingent.hostSettlementId).toBe(String(hostSettlement._id));
+      expect(contingent.hostSettlementName).toBe(hostSettlement.name);
+      expect(contingent.hostX).toBe(hostSettlement.x);
+      expect(contingent.hostY).toBe(hostSettlement.y);
+      expect(contingent.hostOwnerAccountId).toBe(String(host.accountId));
+      const hostAccount = await accountModel.findById(host.accountId);
+      expect(contingent.hostOwnerName).toBe(hostAccount?.name);
+      expect(contingent.fromSettlementId).toBe(String(ownerOrigin._id));
+      expect(contingent.fromSettlementName).toBe(ownerOrigin.name);
+      expect(contingent.troops).toEqual([{ unitType: 'brute', count: 5 }]);
+
+      // The OTHER owner's own call sees exactly their own contingent at the same host, never
+      // the caller's — the whole ownership-scoping property this endpoint exists to provide.
+      const otherResponse = await postStationed(otherOwner.cookie);
+      expect(otherResponse.body.contingents).toHaveLength(1);
+      expect(otherResponse.body.contingents[0].fromSettlementId).toBe(String(otherOrigin._id));
+    });
+
+    it('reflects a contingent disappearing after a recall — the phantom-row defect this endpoint was built to close', async () => {
+      const owner = await createGuestSession();
+      const host = await createGuestSession();
+      const origin = await seedSettlementAt(owner.accountId, 0, 0, {
+        troops: [{ unitType: 'brute', count: 5 }],
+      });
+      const hostSettlement = await seedSettlementAt(host.accountId, 5, 5);
+
+      await sendAndArriveSupport(owner.cookie, String(origin._id), { x: 5, y: 5 }, [
+        { unitType: 'brute', count: 5 },
+      ]);
+
+      const before = await postStationed(owner.cookie);
+      expect(before.body.contingents).toHaveLength(1);
+
+      const recallResponse = await postRecall(owner.cookie, {
+        hostSettlementId: String(hostSettlement._id),
+        fromSettlementId: String(origin._id),
+      });
+      expect(recallResponse.status).toBe(200);
+
+      const after = await postStationed(owner.cookie);
+      expect(after.body.contingents).toEqual([]);
     });
   });
 });

@@ -11,6 +11,7 @@ import { useServerClock } from '../hooks/useServerClock';
 import { MapGrid } from './MapGrid';
 import { MapMarkers } from './MapMarkers';
 import { MovementsOverlay } from './MovementsOverlay';
+import { SettleOverlay } from './SettleOverlay';
 import { TileInfoSheet } from './TileInfoSheet';
 import type { PointPx, Tile, ZoomIndex } from './mapGeometry';
 import {
@@ -35,6 +36,10 @@ interface MapScreenProps {
   account: AccountView;
   settlement: SettlementStateView;
   onNavigateTab: (tab: NavTab) => void;
+  /** Settle mode (§13/§17, M3e.6) — armed by `InfluencePanel`'s found-settlement action, owned by `SettlementGate` (the one place both the Base and Map screens are switched between). */
+  settleMode: boolean;
+  /** Turns settle mode off — the explicit cancel affordance below, and `TileInfoSheet`'s own completion callback once a convoy is actually sent. */
+  onExitSettleMode: () => void;
 }
 
 /**
@@ -48,7 +53,13 @@ interface MapScreenProps {
  * screen — is reused as-is for the scout form's origin/troops rather than fetched a second
  * time, same one-source-of-truth convention `BaseScreen` follows.
  */
-export function MapScreen({ account, settlement, onNavigateTab }: MapScreenProps): ReactElement {
+export function MapScreen({
+  account,
+  settlement,
+  onNavigateTab,
+  settleMode,
+  onExitSettleMode,
+}: MapScreenProps): ReactElement {
   const { t } = useTranslation('map');
   const mapQuery = useMapQuery();
   const [containerRef, viewport] = useElementSize<HTMLDivElement>();
@@ -180,6 +191,19 @@ export function MapScreen({ account, settlement, onNavigateTab }: MapScreenProps
         )}
       </header>
 
+      {/* §13/§17: the explicit cancel affordance for settle mode — closing the tile sheet
+          (backdrop tap, Escape) deliberately does NOT also exit settle mode (the player may
+          want to look at several tiles before choosing one), so there has to be a separate way
+          out that isn't "send a convoy". */}
+      {settleMode && (
+        <div className="panel map-settle-banner" role="status">
+          <p className="screen__description">{t('settle.modeActive')}</p>
+          <button type="button" className="button" onClick={onExitSettleMode}>
+            {t('settle.cancelMode')}
+          </button>
+        </div>
+      )}
+
       <div className="map-controls panel">
         <form className="map-jump" onSubmit={handleJumpSubmit}>
           <span className="field__label">{t('jumpLabel')}</span>
@@ -271,6 +295,18 @@ export function MapScreen({ account, settlement, onNavigateTab }: MapScreenProps
             viewport={viewport}
             serverNow={serverNow}
           />
+          {/* §13/§17: only mounted while settle mode is armed — an ordinary map visit pays
+              nothing for computing `isTileLegalForSettle` across the visible range. */}
+          {settleMode && (
+            <SettleOverlay
+              config={DEFAULT_CONFIG}
+              mapView={mapQuery.data}
+              range={range}
+              center={center}
+              tileSizePx={tileSizePx}
+              viewport={viewport}
+            />
+          )}
         </div>
       )}
 
@@ -283,7 +319,12 @@ export function MapScreen({ account, settlement, onNavigateTab }: MapScreenProps
           settlement={settlement}
           tile={selectedTile}
           serverNow={serverNow}
+          settleMode={settleMode}
           onClose={() => setSelectedTile(null)}
+          onSettleSent={() => {
+            setSelectedTile(null);
+            onExitSettleMode();
+          }}
         />
       )}
 

@@ -1,12 +1,13 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import type { ClientSession, Model } from 'mongoose';
+import type { ClientSession, Model, Types } from 'mongoose';
 
-import { EventSchedulerService } from '../../scheduler/event-scheduler.service';
+import { NotificationDispatchStateService } from '../notification-dispatch-state.service';
 import type { EventHandler } from '../../scheduler/event-handler.interface';
 import type { GameEventDocument } from '../../schemas/event.schema';
 import type { NotificationDocument } from '../../schemas/notification.schema';
 import { Notification } from '../../schemas/notification.schema';
+import { EventSchedulerService } from '../../scheduler/event-scheduler.service';
 import {
   NOTIFICATION_DISPATCH_BATCH_SIZE,
   NOTIFICATION_DISPATCH_EVENT_TYPE,
@@ -22,7 +23,7 @@ import type { NotificationProvider } from '../providers/notification-provider.in
 //
 // **How this is driven — the choice the brief asks to justify against the alternatives.**
 // Three shapes were on the table:
-//   1. A self-rescheduling `GameEvent`, exactly like `StarvationTickHandler`'s hourly tick or
+//   1. A `GameEvent`, exactly like `StarvationTickHandler`'s hourly tick or
 //      `TrainingCompleteHandler`'s chained per-unit event — the shape this class uses.
 //   2. A hook appended directly to `SchedulerService.runOnce()`'s own tick, bypassing the
 //      `EventHandler`/`GameEvent` machinery entirely.
@@ -42,11 +43,26 @@ import type { NotificationProvider } from '../providers/notification-provider.in
 // `EventHandlerRegistry`/`SchedulerService` already exist and already claim events strictly
 // one at a time on a single process — so this handler gets "at most one drain in flight" for
 // free, the same guarantee every other handler in this codebase already relies on, with zero
-// new moving parts. Interval: `NOTIFICATION_DISPATCH_INTERVAL_MS` (2s) — see that constant's
-// own comment for why, against the ~1-core/2GB VPS target and this project's "nothing ticks
-// in the background outside the scheduler's own single poll loop" rule (§18/`docs/
-// CONCURRENCY_PLAYBOOK.md` §4): this handler adds no second timer, it just makes the existing
-// one carry one more recurring event type, the same way `StarvationTickHandler` already does.
+// new moving parts.
+//
+// **Lazily armed, not a heartbeat — the M3 acceptance-run fix.** This event used to
+// reschedule itself unconditionally, forever, regardless of whether there was ever anything
+// to deliver — measured on a real instance at ~30/minute, ~43,000/day, ~900,000 over one
+// 3-week round (`docs/M3_DESIGN_DECISIONS.md` §7's round length; `docs/PROGRESS.md`'s M3
+// acceptance-run entry has the exact figures), on the plan's 1-core/2GB VPS target, and it
+// contradicted this project's own "nothing ticks in the background outside the scheduler's
+// single poll loop" rule (§4/`docs/CONCURRENCY_PLAYBOOK.md`) for the exact reason §4 invokes
+// it: real notification volume is a handful per player per hour, nothing like a per-2-second
+// cadence. `NotificationDispatchStateService` is the fix — the same lazy-scheduling shape §4
+// already established for `starvationTick`: `NotificationsService.enqueue` arms exactly one
+// pending dispatch event per "was idle, now isn't" transition, and `handle` below only
+// reschedules a follow-up when it actually leaves work behind, releasing the claim otherwise
+// so an idle world costs nothing at all until the next enqueue re-arms it. See that class's
+// own header comment for the full concurrency analysis (the tracking-state choice, what
+// happens when two enqueues race, and the one narrow failure mode this design accepts by
+// choice — an occasional redundant dispatch event, never a permanently stranded row).
+// Interval: `NOTIFICATION_DISPATCH_INTERVAL_MS` (2s) — now only ever relevant WHILE actively
+// draining a backlog; see that constant's own comment.
 //
 // **This means §16's own justification for the `ReportsRealtimePublisher` resume fix — "the
 // notification dispatcher makes push delivery load-bearing" — does not describe THIS
@@ -96,6 +112,8 @@ export class NotificationDispatchHandler implements EventHandler {
   constructor(
     @InjectModel(Notification.name) private readonly notificationModel: Model<NotificationDocument>,
     @Inject(EventSchedulerService) private readonly eventScheduler: EventSchedulerService,
+    @Inject(NotificationDispatchStateService)
+    private readonly dispatchState: NotificationDispatchStateService,
     @Inject(InAppNotificationProvider) inAppProvider: InAppNotificationProvider,
     @Inject(TelegramNotificationProvider) telegramProvider: TelegramNotificationProvider,
   ) {
@@ -103,8 +121,15 @@ export class NotificationDispatchHandler implements EventHandler {
   }
 
   async handle(event: GameEventDocument, session: ClientSession): Promise<void> {
+    // `deliveredAt: null` (not `{ $exists: false }`) matches every undelivered row regardless
+    // of when it was written — `null` on an always-present field once this schema changed,
+    // and MongoDB's equality-to-null semantics also match the "field absent entirely" shape
+    // any row written before that change still has — while ALSO being the exact predicate
+    // `NotificationSchema`'s partial index is built on (see that index's own comment for why
+    // the previous `$exists: false` form could never build an index at all). Query and index
+    // must stay textually identical or this scan silently stops being covered.
     const rows = await this.notificationModel
-      .find({ deliveredAt: { $exists: false } }, null, { session })
+      .find({ deliveredAt: null }, null, { session })
       .sort({ createdAt: 1 })
       .limit(NOTIFICATION_DISPATCH_BATCH_SIZE);
 
@@ -122,12 +147,12 @@ export class NotificationDispatchHandler implements EventHandler {
           deliveredThrough.push(provider.name);
         }
         // `event.dueAt`, never `Date.now()` (§18's determinism rule — applies to every
-        // handler, not only combat ones). Guarded by the same `deliveredAt: { $exists:
-        // false }` this row was selected by, so a row already stamped by a — structurally
-        // impossible under this project's single-process scheduler, but cheap to guard
-        // anyway — concurrent drain is never re-stamped.
+        // handler, not only combat ones). Guarded by the same `deliveredAt: null` this row
+        // was selected by, so a row already stamped by a — structurally impossible under this
+        // project's single-process scheduler, but cheap to guard anyway — concurrent drain is
+        // never re-stamped.
         await this.notificationModel.updateOne(
-          { _id: row._id, deliveredAt: { $exists: false } },
+          { _id: row._id, deliveredAt: null },
           { $set: { deliveredAt: event.dueAt, provider: deliveredThrough } },
           { session },
         );
@@ -143,19 +168,42 @@ export class NotificationDispatchHandler implements EventHandler {
       }
     }
 
-    // The heartbeat never stops: a fresh `notificationDispatch` event is always scheduled,
-    // regardless of how this tick's rows fared — there is no "done, nothing left to do"
-    // terminal state for this handler the way `StarvationTickHandler`'s hourly tick has one.
+    // Whether to reschedule at all is decided by a fresh, direct query for remaining work —
+    // deliberately NOT `rows.length < NOTIFICATION_DISPATCH_BATCH_SIZE`, because a batch can
+    // come back short of full and STILL leave rows behind (a provider threw on one of them,
+    // above, and that row is still `deliveredAt: null`). `rows.length === BATCH_SIZE` is only
+    // used below to pick WHEN the follow-up runs, not WHETHER one is needed at all.
+    const remaining = await this.notificationModel.exists({ deliveredAt: null }).session(session);
+
+    if (!remaining) {
+      // Outbox empty: release the claim so `NotificationDispatchStateService.ensureScheduled`
+      // knows to arm a fresh event next time anything is enqueued, instead of trusting a
+      // heartbeat that no longer exists. This is the terminal state `StarvationTickHandler`'s
+      // hourly tick already has and this handler never used to.
+      await this.dispatchState.advance(event._id as Types.ObjectId, null, session);
+      return;
+    }
+
     // A full batch schedules the next tick at the SAME `dueAt` (still immediately claimable
     // by `SchedulerService.runOnce`'s own claim-loop within this very tick — see the class
     // comment) rather than waiting a full interval, so a backlog (e.g. after downtime) drains
-    // across consecutive claims instead of trickling out one interval at a time.
+    // across consecutive claims instead of trickling out one interval at a time. Anything
+    // short of a full batch that still left work behind (the per-row-failure case above) waits
+    // the normal interval instead, so a row that keeps failing doesn't hot-loop the scheduler.
     const nextDueAt =
       rows.length === NOTIFICATION_DISPATCH_BATCH_SIZE
         ? event.dueAt
         : event.dueAt + NOTIFICATION_DISPATCH_INTERVAL_MS;
-    await this.eventScheduler.scheduleEvent(
+    const next = await this.eventScheduler.scheduleEvent(
       { type: NOTIFICATION_DISPATCH_EVENT_TYPE, dueAt: nextDueAt, payload: {} },
+      session,
+    );
+    // Hands the singleton's claim forward to `next` — guarded on "still points at the event I
+    // am currently processing" (`NotificationDispatchStateService.advance`'s own comment), so
+    // this can never clobber a claim something else has already moved on from.
+    await this.dispatchState.advance(
+      event._id as Types.ObjectId,
+      next._id as Types.ObjectId,
       session,
     );
   }

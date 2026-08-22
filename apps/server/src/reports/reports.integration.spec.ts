@@ -27,6 +27,7 @@ import { Settlement } from '../schemas/settlement.schema';
 import type { SettlementDocument } from '../schemas/settlement.schema';
 import { SchedulerService } from '../scheduler/scheduler.service';
 import { SESSION_COOKIE_NAME } from '../auth/auth.constants';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 
 // Proves the M2b.4 reports API end to end against a real MongoDB replica set: listing +
 // cursor pagination + unread count (REST only, seeded directly via the model — no need to
@@ -49,7 +50,10 @@ describe('Reports (integration)', () => {
   const openSockets: ClientSocket[] = [];
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.reports }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-reports-test');
     process.env['SCHEDULER_ENABLED'] = 'false';
     process.env['WORLD_NPC_COUNT'] = '0';
@@ -72,6 +76,17 @@ describe('Reports (integration)', () => {
     reportModel = moduleRef.get(getModelToken(Report.name));
     eventModel = moduleRef.get(getModelToken(GameEvent.name));
     schedulerService = moduleRef.get(SchedulerService);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      movementModel.syncIndexes(),
+      reportModel.syncIndexes(),
+      eventModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {

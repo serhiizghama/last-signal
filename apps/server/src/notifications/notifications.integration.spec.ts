@@ -34,6 +34,8 @@ import type { MovementDocument } from '../schemas/movement.schema';
 import { Movement } from '../schemas/movement.schema';
 import type { NotificationDocument, NotificationKind } from '../schemas/notification.schema';
 import { Notification } from '../schemas/notification.schema';
+import type { NotificationDispatchStateDocument } from '../schemas/notification-dispatch-state.schema';
+import { NotificationDispatchState } from '../schemas/notification-dispatch-state.schema';
 import type { OasisDocument } from '../schemas/oasis.schema';
 import { Oasis } from '../schemas/oasis.schema';
 import type { ReportDocument } from '../schemas/report.schema';
@@ -41,6 +43,7 @@ import { Report } from '../schemas/report.schema';
 import type { SettlementDocument } from '../schemas/settlement.schema';
 import { Settlement } from '../schemas/settlement.schema';
 import { BuildCompleteHandler } from '../settlements/handlers/build-complete.handler';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { WorldService } from '../world/world.service';
 import { NOTIFICATION_DISPATCH_EVENT_TYPE } from './notifications.constants';
 import { InAppNotificationProvider } from './providers/in-app-notification.provider';
@@ -66,6 +69,7 @@ describe('Notifications (integration)', () => {
   let eventModel: Model<GameEventDocument>;
   let oasisModel: Model<OasisDocument>;
   let notificationModel: Model<NotificationDocument>;
+  let notificationDispatchStateModel: Model<NotificationDispatchStateDocument>;
   let schedulerService: SchedulerService;
   let worldService: WorldService;
   let baseUrl: string;
@@ -74,7 +78,10 @@ describe('Notifications (integration)', () => {
   const config: GameConfig = DEFAULT_CONFIG;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.notifications }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-notifications-test');
     process.env['SCHEDULER_ENABLED'] = 'false';
     process.env['WORLD_NPC_COUNT'] = '0';
@@ -98,8 +105,29 @@ describe('Notifications (integration)', () => {
     eventModel = moduleRef.get(getModelToken(GameEvent.name));
     oasisModel = moduleRef.get(getModelToken(Oasis.name));
     notificationModel = moduleRef.get(getModelToken(Notification.name));
+    notificationDispatchStateModel = moduleRef.get(getModelToken(NotificationDispatchState.name));
     schedulerService = moduleRef.get(SchedulerService);
     worldService = moduleRef.get(WorldService);
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique/partial index is
+    // built by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns. `notificationModel` used to be excluded here because its partial index
+    // (`createdAt: 1` filtered on `deliveredAt: { $exists: false }`) failed to build at all —
+    // `Expression not supported in partial index: $not` — a bug the schema fix now closes
+    // (`schemas/notification.schema.ts`'s own comment on that index has the full story); it is
+    // included below like every other model, and the "index actually exists" test further
+    // down exists specifically so a future regression of that bug fails loudly here instead of
+    // being swallowed by `autoIndex` again.
+    await Promise.all([
+      accountModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      movementModel.syncIndexes(),
+      reportModel.syncIndexes(),
+      eventModel.syncIndexes(),
+      oasisModel.syncIndexes(),
+      notificationModel.syncIndexes(),
+      notificationDispatchStateModel.syncIndexes(),
+    ]);
   }, 60_000);
 
   afterAll(async () => {
@@ -122,23 +150,18 @@ describe('Notifications (integration)', () => {
       reportModel.deleteMany({}),
       eventModel.deleteMany({}),
       notificationModel.deleteMany({}),
+      // The M3e.1 heartbeat-defect fix means nothing needs re-seeding here any more (unlike
+      // this block's former self — see git history/`docs/PROGRESS.md`'s M3 acceptance-run
+      // entry for the defect this replaced): a fresh test correctly starts with ZERO
+      // `notificationDispatch` events, and `driveDispatch()` below arms one itself, on demand,
+      // exactly like a real `NotificationsService.enqueue` call would. Wiping this singleton
+      // alongside `eventModel` is still worth doing explicitly, though — leaving it pointing
+      // at an id from a just-deleted event would otherwise rely entirely on
+      // `NotificationDispatchStateService.ensureScheduled`'s own liveness self-heal (real, but
+      // this is cheaper and keeps every test starting from a truly clean slate, matching every
+      // other collection wiped above).
+      notificationDispatchStateModel.deleteMany({}),
     ]);
-    // `NotificationsModule.onModuleInit` seeds the very first `notificationDispatch`
-    // heartbeat exactly once, at app boot — wiping `events` above (mirroring every other
-    // integration spec's own `afterEach`) also wipes that heartbeat, and nothing else in a
-    // running process ever re-seeds it (`NotificationDispatchHandler` only reschedules ITS
-    // OWN successor, and there is none left to do that once this collection is empty). Every
-    // test below that needs to drive the dispatcher (`driveDispatch`) needs one to exist, so
-    // this restores the exact invariant the module establishes at boot — the same self-heal
-    // shape `NotificationsModule.onModuleInit` itself uses.
-    await eventModel.create({
-      type: NOTIFICATION_DISPATCH_EVENT_TYPE,
-      dueAt: Date.now(),
-      payload: {},
-      payloadVersion: 1,
-      status: 'due',
-      attempts: 0,
-    });
   });
 
   interface GuestSession {
@@ -220,7 +243,8 @@ describe('Notifications (integration)', () => {
   // (a `driveDispatch()` call plus a real loopback WS round trip) can be slower than on an
   // idle machine without ever being WRONG, and a tight timeout would turn that slowness into a
   // false failure. See `docs/PROGRESS.md`'s M3c.x entry for the standing lesson this follows —
-  // that flake was root-caused to environment/timing assumptions, not application logic.
+  // that flake was root-caused to
+  // environment/timing assumptions, not application logic.
   function waitForEvent<T = unknown>(
     socket: ClientSocket,
     event: string,
@@ -329,7 +353,33 @@ describe('Notifications (integration)', () => {
   // — the same "force the specific event overdue, run the real handler through the real
   // scheduler" shape every other timer-driven test in this codebase already uses, applied to
   // `NotificationDispatchHandler` instead of a combat/training/build event.
+  //
+  // Arms one itself, first, if none currently exists — needed because the `dispatcher`
+  // describe block below (and a couple of others) writes outbox rows directly via
+  // `notificationModel.create(...)`, deliberately bypassing `NotificationsService.enqueue`
+  // (and therefore its `NotificationDispatchStateService.ensureScheduled` arming) to isolate
+  // the dispatcher's own delivery/idempotency behaviour from any particular trigger. Under
+  // the M3e.1 heartbeat-defect fix, nothing arms a dispatch event for a row inserted that
+  // way, so this helper does what a real `enqueue` call would have — the test-harness
+  // equivalent of the module's own former (now-removed) boot-time seed. Every test whose rows
+  // WERE enqueued through a real trigger already has one armed by the time this runs, so this
+  // branch is simply never taken for those — see `NotificationDispatchStateService`'s own
+  // comment for the full arming design this mirrors.
   async function driveDispatch(): Promise<void> {
+    const existing = await eventModel.findOne({
+      type: NOTIFICATION_DISPATCH_EVENT_TYPE,
+      status: { $in: ['due', 'processing'] },
+    });
+    if (!existing) {
+      await eventModel.create({
+        type: NOTIFICATION_DISPATCH_EVENT_TYPE,
+        dueAt: Date.now(),
+        payload: {},
+        payloadVersion: 1,
+        status: 'due',
+        attempts: 0,
+      });
+    }
     await eventModel.updateMany(
       { type: NOTIFICATION_DISPATCH_EVENT_TYPE, status: 'due' },
       { $set: { dueAt: Date.now() - 1_000 } },
@@ -483,7 +533,8 @@ describe('Notifications (integration)', () => {
       });
       expect(lowRow).not.toBeNull();
       if (!lowRow) throw new Error('unreachable');
-      expect(lowRow.deliveredAt).toBeUndefined();
+      // `null`, not absent — `deliveredAt`'s explicit default (`schemas/notification.schema.ts`).
+      expect(lowRow.deliveredAt).toBeNull();
       expect(lowRow.payload['detailTier']).toBe('existence');
       expect(lowRow.payload['toSettlementId']).toBe(String(settlementLow._id));
       expect(lowRow.payload['hostile']).toBe(true);
@@ -874,8 +925,8 @@ describe('Notifications (integration)', () => {
       expect(okAfterFirst?.deliveredAt).toBeTypeOf('number');
       expect(okAfterFirst?.provider).toEqual(expect.arrayContaining(['in-app', 'telegram']));
       // Isolated: the failing row is undelivered, but it did NOT strand the other row behind
-      // it in the same batch.
-      expect(failAfterFirst?.deliveredAt).toBeUndefined();
+      // it in the same batch. `null`, not absent — `deliveredAt`'s explicit default.
+      expect(failAfterFirst?.deliveredAt).toBeNull();
 
       // A stamped row is never re-sent: draining again must not call the provider for the
       // already-delivered row a second time.
@@ -912,6 +963,188 @@ describe('Notifications (integration)', () => {
         ),
       ).toBe(true);
     });
+  });
+
+  // --- 8a. lazy dispatch scheduling — the M3e.1 heartbeat-defect fix
+  // (`NotificationDispatchStateService`'s own comment has the full design) ---
+
+  describe('lazy dispatch scheduling', () => {
+    it('an idle system with no notifications produces no notificationDispatch events across several scheduler ticks', async () => {
+      // The defect this fixes, asserted directly: the OLD dispatcher rescheduled itself
+      // unconditionally, forever, so this count would have grown by one every tick even with
+      // nothing to deliver. `afterEach` no longer re-seeds a heartbeat (see its own comment),
+      // so a fresh test genuinely starts at zero.
+      expect(await eventModel.countDocuments({ type: NOTIFICATION_DISPATCH_EVENT_TYPE })).toBe(0);
+
+      for (let tick = 0; tick < 5; tick += 1) {
+        await schedulerService.runOnce();
+      }
+
+      expect(await eventModel.countDocuments({ type: NOTIFICATION_DISPATCH_EVENT_TYPE })).toBe(0);
+    });
+
+    it('two notifications enqueued before any drain arm exactly one notificationDispatch event, never two', async () => {
+      const attacker = await createGuestSession();
+      const attackerSettlement = await seedSettlementAt(attacker.accountId, 0, 0, {
+        troops: [{ unitType: 'brute', count: 5 }],
+      });
+      const defenderA = await createGuestSession();
+      await seedSettlementAt(defenderA.accountId, 5, 0, {
+        buildings: [
+          { type: 'commandCenter', level: 1 },
+          { type: 'radioTower', level: 5 },
+        ],
+      });
+      const defenderB = await createGuestSession();
+      await seedSettlementAt(defenderB.accountId, -5, 0, {
+        buildings: [
+          { type: 'commandCenter', level: 1 },
+          { type: 'radioTower', level: 5 },
+        ],
+      });
+
+      // Neither `postSend` call ever touches the scheduler (`SCHEDULER_ENABLED=false`, and
+      // nothing on the send path itself drives it) — so whatever the SECOND enqueue's own
+      // arm-attempt sees is exactly what the first one left behind, no incidental draining in
+      // between to confound it.
+      const sendA = await postSend(attacker.cookie, {
+        type: 'raid',
+        fromSettlementId: String(attackerSettlement._id),
+        target: { x: 5, y: 0 },
+        units: [{ unitType: 'brute', count: 2 }],
+      });
+      expect(sendA.status).toBe(201);
+      const sendB = await postSend(attacker.cookie, {
+        type: 'raid',
+        fromSettlementId: String(attackerSettlement._id),
+        target: { x: -5, y: 0 },
+        units: [{ unitType: 'brute', count: 2 }],
+      });
+      expect(sendB.status).toBe(201);
+
+      expect(await notificationModel.countDocuments({ kind: 'incomingAttack' })).toBe(2);
+      expect(await eventModel.countDocuments({ type: NOTIFICATION_DISPATCH_EVENT_TYPE })).toBe(1);
+
+      await driveDispatch();
+      const rows = await notificationModel.find({ kind: 'incomingAttack' });
+      expect(rows).toHaveLength(2);
+      expect(rows.every((row) => row.deliveredAt !== null)).toBe(true);
+      expect(rows.some((row) => row.accountId.equals(defenderA.accountId))).toBe(true);
+      expect(rows.some((row) => row.accountId.equals(defenderB.accountId))).toBe(true);
+    });
+
+    it('a notification enqueued while no dispatch event is pending arms one itself, and it is still delivered once drained', async () => {
+      expect(await eventModel.countDocuments({ type: NOTIFICATION_DISPATCH_EVENT_TYPE })).toBe(0);
+
+      const attacker = await createGuestSession();
+      const attackerSettlement = await seedSettlementAt(attacker.accountId, 0, 0, {
+        troops: [{ unitType: 'brute', count: 5 }],
+      });
+      const defender = await createGuestSession();
+      const defenderSettlement = await seedSettlementAt(defender.accountId, 5, 0, {
+        buildings: [
+          { type: 'commandCenter', level: 1 },
+          { type: 'radioTower', level: 5 },
+        ],
+      });
+
+      const send = await postSend(attacker.cookie, {
+        type: 'raid',
+        fromSettlementId: String(attackerSettlement._id),
+        target: { x: 5, y: 0 },
+        units: [{ unitType: 'brute', count: 2 }],
+      });
+      expect(send.status).toBe(201);
+
+      // The re-arm path, proven directly: nothing was pending before this send (checked
+      // above), so `NotificationsService.enqueue`'s own `ensureScheduled` call must have
+      // armed this itself.
+      expect(
+        await eventModel.countDocuments({
+          type: NOTIFICATION_DISPATCH_EVENT_TYPE,
+          status: { $in: ['due', 'processing'] },
+        }),
+      ).toBe(1);
+
+      await driveDispatch();
+
+      const row = await notificationModel.findOne({
+        accountId: defenderSettlement.accountId,
+        kind: 'incomingAttack',
+      });
+      expect(row).not.toBeNull();
+      expect(row?.deliveredAt).toBeTypeOf('number');
+    });
+
+    it('a drain that leaves a row undelivered (a throwing provider) schedules a real follow-up itself, which eventually delivers it', async () => {
+      const accountId = new Types.ObjectId();
+      const [okRow, failRow] = await notificationModel.create([
+        { accountId, kind: 'buildComplete', payload: { note: 'ok' } },
+        { accountId, kind: 'buildComplete', payload: { note: 'fails once' } },
+      ]);
+      if (!okRow || !failRow) throw new Error('unreachable');
+
+      const inAppProvider = moduleRef.get(InAppNotificationProvider);
+      const original = inAppProvider.deliver.bind(inAppProvider);
+      const spy = vi.spyOn(inAppProvider, 'deliver').mockImplementation(async (notification) => {
+        if (notification.id === String(failRow._id)) {
+          throw new Error('boom');
+        }
+        return original(notification);
+      });
+
+      await driveDispatch();
+
+      expect((await notificationModel.findById(failRow._id))?.deliveredAt).toBeNull();
+      // The handler's OWN reschedule, not `driveDispatch`'s self-heal fallback (which only
+      // ever fires when NONE exists at all — this one does, because a row was left behind).
+      expect(
+        await eventModel.countDocuments({
+          type: NOTIFICATION_DISPATCH_EVENT_TYPE,
+          status: { $in: ['due', 'processing'] },
+        }),
+      ).toBe(1);
+
+      spy.mockRestore();
+      await driveDispatch();
+
+      expect((await notificationModel.findById(failRow._id))?.deliveredAt).toBeTypeOf('number');
+      expect((await notificationModel.findById(okRow._id))?.deliveredAt).toBeTypeOf('number');
+    });
+
+    it('a drain that empties the outbox schedules no further dispatch', async () => {
+      const accountId = new Types.ObjectId();
+      await notificationModel.create({ accountId, kind: 'buildComplete', payload: {} });
+
+      await driveDispatch();
+
+      expect((await notificationModel.findOne({ accountId }))?.deliveredAt).toBeTypeOf('number');
+      expect(
+        await eventModel.countDocuments({
+          type: NOTIFICATION_DISPATCH_EVENT_TYPE,
+          status: { $in: ['due', 'processing'] },
+        }),
+      ).toBe(0);
+    });
+  });
+
+  // --- 8b. the outbox index actually builds (the bug this file's own beforeAll comment
+  // and `schemas/notification.schema.ts`'s index comment both tell the full story of) ---
+
+  it('the partial `deliveredAt` index actually exists on the collection after syncIndexes()', async () => {
+    // The whole point: this is the assertion `notificationModel.syncIndexes()` above
+    // silently had nothing backing it for, because the index used to fail to build and
+    // Mongoose's background `autoIndex` swallowed that failure rather than throwing. Reading
+    // the live collection's indexes back (rather than trusting `syncIndexes()` merely
+    // resolving) is what makes a future regression of the same class of bug — any index spec
+    // MongoDB rejects at build time — fail this suite instead of passing green.
+    const indexes = await notificationModel.listIndexes();
+    const deliveredAtIndex = indexes.find(
+      (index) => Object.keys(index.key as Record<string, unknown>).join(',') === 'createdAt',
+    );
+    expect(deliveredAtIndex).toBeDefined();
+    expect(deliveredAtIndex?.key).toEqual({ createdAt: 1 });
+    expect(deliveredAtIndex?.partialFilterExpression).toEqual({ deliveredAt: null });
   });
 
   // --- 9. the change-stream resume fix (§16/§19.9) ---

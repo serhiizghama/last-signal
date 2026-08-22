@@ -5,10 +5,20 @@
   "backToList": "К списку",
   "unreadLabel": "Новый",
   "target": "Цель: {{x}}:{{y}}",
+  "unknown": "неизвестно",
   "list": {
     "scout": "Разведка",
     "scoutFailed": "Разведка не удалась",
-    "scoutDetected": "Вас разведали"
+    "scoutDetected": "Вас разведали",
+    "raid": "Рейд",
+    "assault": "Штурм",
+    "defense": "Оборона",
+    "supportLoss": "Потери гарнизона",
+    "oasisRaid": "Набег на оазис",
+    "buildingDestroyed": "Постройка разрушена",
+    "starvation": "Голод",
+    "settle": "Основание поселения",
+    "trade": "Торговля"
   },
   "detail": {
     "scout": {
@@ -34,6 +44,80 @@
       "title": "Вас обнаружили",
       "body": "Поселение «{{settlement}}» игрока {{owner}} разведало вас {{time}}.",
       "unknownSettlement": "неизвестно"
+    },
+    "raidAssault": {
+      "titleRaid": "Отчёт о рейде",
+      "titleAssault": "Отчёт о штурме",
+      "prevailed": "Атака увенчалась успехом.",
+      "repelled": "Атака отбита.",
+      "yourArmyTitle": "Ваша армия:",
+      "defenderLossesTitle": "Потери противника:",
+      "noDefenderLosses": "Противник потерь не понёс.",
+      "wallLevel": "Уровень стены цели: {{level}}",
+      "siegeTitle": "Осада:",
+      "siegeWallChange": "Стена: ур. {{before}} → ур. {{after}}",
+      "siegeTargetChange": "{{name}}: ур. {{before}} → ур. {{after}}",
+      "lootTitle": "Добыча:",
+      "lootCapacity": "Вместимость обоза: {{capacity}}",
+      "lootCapacityBound": "Добыча ограничена вместимостью обоза — взято не всё доступное.",
+      "hiddenCacheProtection": "Тайник цели укрыл от вас: {{amount}}",
+      "lootDeliveredTitle": "Доставлено домой:",
+      "noLootLost": "Всё довезли без потерь.",
+      "lootPending": "Обоз ещё в пути — добыча будет зачислена по возвращении.",
+      "targetNotFound": "Цели больше нет на этом месте. Отряд повернул назад."
+    },
+    "defense": {
+      "title": "Отчёт обороны",
+      "defenderPrevailed": "Оборона отбила атаку.",
+      "attackerPrevailed": "Оборона не устояла.",
+      "attackerArmyTitle": "Армия противника:",
+      "homeGarrisonTitle": "Ваш гарнизон:",
+      "stationedLossesTitle": "Потери союзных гарнизонов:",
+      "lootTakenTitle": "Унесено противником:"
+    },
+    "supportLoss": {
+      "title": "Отчёт о потерях гарнизона",
+      "body": "Ваш гарнизон в поселении «{{settlement}}» понёс потери {{time}}."
+    },
+    "oasisRaid": {
+      "title": "Отчёт о набеге на оазис",
+      "defendersMetTitle": "Обитатели оазиса:",
+      "foodTaken": "Добыто еды: {{amount}}",
+      "foodDelivered": "Доставлено домой: {{amount}}",
+      "foodLost": "Потеряно из-за нехватки склада: {{amount}}",
+      "targetNotFound": "Оазис больше не существует на этом месте. Отряд повернул назад."
+    },
+    "buildingDestroyed": {
+      "title": "Постройка разрушена",
+      "storageTitle": "Склад:",
+      "noStorageLoss": "Склад не пострадал."
+    },
+    "starvation": {
+      "title": "Отчёт о голоде",
+      "ownerBody": "Из-за нехватки еды поселение потеряло бойцов {{time}}:",
+      "supporterBody": "Ваш гарнизон в поселении «{{settlement}}» потерял бойцов от голода хозяина {{time}}:",
+      "noOwnLosses": "Собственный гарнизон потерь не понёс.",
+      "stationedTitle": "Потери союзных гарнизонов:"
+    },
+    "settle": {
+      "title": "Отчёт об основании поселения",
+      "founded": "Новое поселение основано в точке {{x}}:{{y}}.",
+      "foundedNamed": "Новое поселение «{{name}}» основано в точке {{x}}:{{y}}.",
+      "failed": "Основать поселение не удалось. Конвой с поселенцами вернулся домой невредимым.",
+      "reason": {
+        "tileOccupied": "Причина: место уже занято — кто-то основал поселение здесь раньше вас.",
+        "tileNotSettleable": "Причина: место больше не подходит для основания поселения.",
+        "settlementLimitReached": "Причина: для нового поселения не хватает Влияния."
+      }
+    },
+    "trade": {
+      "title": "Отчёт о торговле",
+      "deliveredTitle": "Доставлено:",
+      "noLost": "Всё доставлено без потерь.",
+      "pendingDelivery": "Груз ещё в пути.",
+      "targetNotFound": "Поселение цели больше не существует. Груз возвращается домой.",
+      "merchantsFreed": "Торговцы вернулись домой.",
+      "merchantsPending": "Торговцы ещё в пути."
     }
   }
 }

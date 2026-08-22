@@ -52,6 +52,8 @@ function settlementFixture(overrides: Partial<SettlementStateView> = {}): Settle
     stationedTroops: [],
     trainingQueue: [],
     influence: 0,
+    merchantsTotal: 0,
+    merchantsBusy: 0,
     serverTime: 0,
     ...overrides,
   };
@@ -131,6 +133,12 @@ function stubMapFetch(
     if (method === 'GET' && url === '/api/movements/mine') {
       return Promise.resolve(jsonResponse([]));
     }
+    // `MovementsOverlay` (rendered by `MapScreen`) also queries this now (M3e.4) — none of
+    // this file's tests exercise the recall surface, so a stable empty list keeps every
+    // existing scenario unaffected.
+    if (method === 'GET' && url === '/api/movements/stationed') {
+      return Promise.resolve(jsonResponse({ contingents: [] }));
+    }
     // `BottomNav` (rendered by `MapScreen`) queries this itself for the Reports tab's unread
     // badge (M2c.3) — none of this file's tests care about reports, so a stable empty inbox
     // keeps every existing scenario unaffected.
@@ -156,7 +164,13 @@ function renderMapScreen(
   function Wrapper(): ReactElement {
     return (
       <QueryClientProvider client={queryClient}>
-        <MapScreen account={ACCOUNT} settlement={settlement} onNavigateTab={onNavigateTab} />
+        <MapScreen
+          account={ACCOUNT}
+          settlement={settlement}
+          onNavigateTab={onNavigateTab}
+          settleMode={false}
+          onExitSettleMode={() => {}}
+        />
       </QueryClientProvider>
     );
   }
@@ -364,7 +378,13 @@ describe('MapScreen', () => {
     function Wrapper(): ReactElement {
       return (
         <QueryClientProvider client={queryClient}>
-          <MapScreen account={ACCOUNT} settlement={settlement} onNavigateTab={vi.fn()} />
+          <MapScreen
+            account={ACCOUNT}
+            settlement={settlement}
+            onNavigateTab={vi.fn()}
+            settleMode={false}
+            onExitSettleMode={() => {}}
+          />
         </QueryClientProvider>
       );
     }
@@ -595,6 +615,19 @@ describe('Map <-> Base navigation', () => {
           return Promise.resolve(
             jsonResponse({ reports: [], nextCursor: null, unreadCount: 0, serverTime: 0 }),
           );
+        }
+        // `IncomingPanel` (M3e.4) on the Base screen this describe block navigates to/from —
+        // irrelevant here, kept stable/empty.
+        if (url === '/api/movements/incoming') {
+          return Promise.resolve(jsonResponse({ movements: [], serverTime: 0 }));
+        }
+        // `MovementsOverlay` on the Map screen this describe block navigates to/from —
+        // irrelevant here, kept stable/empty.
+        if (url === '/api/movements/mine') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (url === '/api/movements/stationed') {
+          return Promise.resolve(jsonResponse({ contingents: [] }));
         }
         return Promise.reject(new Error(`Unhandled request: ${url}`));
       }),

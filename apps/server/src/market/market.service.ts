@@ -46,6 +46,7 @@ import {
 } from './market.errors';
 import { computeOfferRefund } from './market.util';
 import type {
+  MarketExchangesView,
   MarketExchangeView,
   TradeAcceptView,
   TradeOfferBoardEntryView,
@@ -958,6 +959,29 @@ export class MarketService {
 
       return toMarketExchangeView(exchange, now);
     });
+  }
+
+  // The Market tab's own read (M3e.6): the caller's own PENDING exchanges, across every
+  // settlement the account owns — read-only, no transaction, no settling, same reason
+  // `listOffers` needs none either (nothing here is ownership-scoped by settlement, only by
+  // `accountId`, so there is no settlement document to settle in the first place). This is the
+  // reader the `{accountId, status}` index on `MarketExchange` was added for a step ahead of
+  // (M3d.4's own schema comment) — M3e.6 first tried to do without it by holding a `POST
+  // /exchange` response in client-side component state, which does not survive a reload;
+  // this closes that gap properly instead.
+  //
+  // `completed` exchanges are never returned: once `MarketExchangeHandler` has credited the
+  // output there is nothing left to count down to, and `marketExchanges` has no reason to
+  // become an ever-growing history endpoint the way `reports` deliberately is — a completed
+  // exchange's effect is already visible in the settlement's own resources/`busyMerchants`.
+  async listExchanges(accountId: Types.ObjectId, now: number): Promise<MarketExchangesView> {
+    const exchanges = await this.marketExchangeModel
+      .find({ accountId, status: 'pending' })
+      .sort({ startedAt: -1 });
+    return {
+      exchanges: exchanges.map((exchange) => toMarketExchangeView(exchange, now)),
+      serverTime: now,
+    };
   }
 
   private async writeOffererMerchants(

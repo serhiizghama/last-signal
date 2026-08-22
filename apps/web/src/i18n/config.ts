@@ -5,6 +5,7 @@ import buildingsRu from './locales/ru/buildings.json';
 import commonRu from './locales/ru/common.json';
 import errorsRu from './locales/ru/errors.json';
 import mapRu from './locales/ru/map.json';
+import marketRu from './locales/ru/market.json';
 import militaryRu from './locales/ru/military.json';
 import reportsRu from './locales/ru/reports.json';
 import resourcesRu from './locales/ru/resources.json';
@@ -33,6 +34,10 @@ export const resources = {
     // home/away/stationed grouping and its §3 Food explanation. Unit *names* stay in `units`
     // above; this namespace is everything around them.
     military: militaryRu,
+    // New in M3e.6 (§14/§17): the Market tab's own strings — offer creation, the board, and
+    // the world exchange. Resource *names* stay in `resources`; this namespace is everything
+    // around them.
+    market: marketRu,
   },
 } as const;
 

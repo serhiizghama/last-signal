@@ -17,7 +17,11 @@ import { EvictMovementDto } from './dto/evict-movement.dto';
 import { RecallMovementDto } from './dto/recall-movement.dto';
 import { SendMovementDto } from './dto/send-movement.dto';
 import { MovementsService } from './movements.service';
-import type { IncomingMovementsView, MovementView } from './movements.view';
+import type {
+  IncomingMovementsView,
+  MovementView,
+  StationedContingentsView,
+} from './movements.view';
 
 // Every route here is ownership-checked (§ M1b/M2b.3 convention): `MovementsService` verifies
 // the resolved account actually owns the settlement/movement id involved before
@@ -48,6 +52,16 @@ export class MovementsController {
   @Get('incoming')
   async incoming(@CurrentAccount() account: AccountDocument): Promise<IncomingMovementsView> {
     return this.movementsService.listIncoming(account._id, Date.now());
+  }
+
+  // M3e.4, §8: the caller's OWN contingents currently stationed at someone else's
+  // settlement — see `MovementsService.listStationed`'s own comment for why this is a
+  // genuinely separate view from a settlement's own `stationedTroops` field, not a filtered
+  // slice of it. Registered next to `GET incoming`/`GET mine` for the same reason those are:
+  // a literal path segment never collides with a parameterised sibling regardless of order.
+  @Get('stationed')
+  async stationed(@CurrentAccount() account: AccountDocument): Promise<StationedContingentsView> {
+    return this.movementsService.listStationed(account._id);
   }
 
   @Post()

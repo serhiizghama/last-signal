@@ -9,6 +9,8 @@ import { AttackForm } from './AttackForm';
 import type { Tile } from './mapGeometry';
 import { legalAttackTypesForTarget } from './movementLegality';
 import { ScoutForm } from './ScoutForm';
+import { SettleForm } from './SettleForm';
+import { isTileLegalForSettle } from './settleLegality';
 import type { TileSelection } from './tileSelection';
 import { classifyTile } from './tileSelection';
 
@@ -24,7 +26,11 @@ interface TileInfoSheetProps {
    * against the server clock, never `Date.now()`).
    */
   serverNow: number;
+  /** Settle mode (§13/§17, M3e.6), armed from `InfluencePanel`'s found-settlement action — while it's on, an `empty` tile renders `SettleForm` instead of only its terrain. */
+  settleMode: boolean;
   onClose: () => void;
+  /** Fired once a settle convoy is actually sent — closes the sheet AND turns settle mode off, distinct from `onClose`'s plain dismiss (`MapScreen`'s own comment explains why `SettleForm` needs its own completion callback). */
+  onSettleSent: () => void;
 }
 
 /**
@@ -42,7 +48,9 @@ export function TileInfoSheet({
   settlement,
   tile,
   serverNow,
+  settleMode,
   onClose,
+  onSettleSent,
 }: TileInfoSheetProps): ReactElement {
   const { t } = useTranslation('map');
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -91,11 +99,13 @@ export function TileInfoSheet({
 
         <TileSheetBody
           selection={selection}
-          seed={mapView.world.seed}
+          mapView={mapView}
           account={account}
           settlement={settlement}
           serverNow={serverNow}
+          settleMode={settleMode}
           onActionSent={onClose}
+          onSettleSent={onSettleSent}
         />
       </div>
     </div>
@@ -104,32 +114,56 @@ export function TileInfoSheet({
 
 interface TileSheetBodyProps {
   selection: TileSelection;
-  seed: string;
+  mapView: MapView;
   account: AccountView;
   settlement: SettlementStateView;
   serverNow: number;
+  settleMode: boolean;
   onActionSent: () => void;
+  onSettleSent: () => void;
 }
 
 function TileSheetBody({
   selection,
-  seed,
+  mapView,
   account,
   settlement,
   serverNow,
+  settleMode,
   onActionSent,
+  onSettleSent,
 }: TileSheetBodyProps): ReactElement {
   const { t } = useTranslation('map');
   const { t: tCommon } = useTranslation();
+  const seed = mapView.world.seed;
 
   if (selection.kind === 'empty') {
     const terrain = terrainAt(DEFAULT_CONFIG, seed, selection.x, selection.y);
+    // §13/§17: an empty tile additionally renders the settle-convoy form while settle mode is
+    // armed — `SettleOverlay` already marked this tile on the map itself if it's legal, and
+    // `isTileLegalForSettle` here (never re-derived, same function) decides whether this
+    // renders the confirm form or the server's own `tileNotSettleable` reason.
+    const settlersAtHome =
+      settlement.troops.find((troop) => troop.unitType === 'settler')?.count ?? 0;
     return (
       <div className="tile-sheet__body">
         <h3 className="screen__subtitle">{t('sheet.emptyTitle')}</h3>
         <p className="tile-sheet__row">
           {t('sheet.terrainLabel', { terrain: t(`terrain.${terrain}`) })}
         </p>
+        {settleMode && (
+          <SettleForm
+            fromSettlementId={settlement.id}
+            origin={{ x: settlement.x, y: settlement.y }}
+            target={{ x: selection.x, y: selection.y }}
+            settlersAtHome={settlersAtHome}
+            isLegal={isTileLegalForSettle(DEFAULT_CONFIG, mapView, seed, {
+              x: selection.x,
+              y: selection.y,
+            })}
+            onSent={onSettleSent}
+          />
+        )}
       </div>
     );
   }

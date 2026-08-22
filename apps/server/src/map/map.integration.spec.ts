@@ -15,6 +15,7 @@ import type { OasisDocument } from '../schemas/oasis.schema';
 import { Oasis } from '../schemas/oasis.schema';
 import type { SettlementDocument } from '../schemas/settlement.schema';
 import { Settlement } from '../schemas/settlement.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import type { WorldDocument } from '../schemas/world.schema';
 import { World } from '../schemas/world.schema';
 
@@ -34,7 +35,10 @@ describe('GET /api/map (integration)', () => {
   let humanSettlement: { id: string; x: number; y: number; name: string };
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.map }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-map-test');
     // A small, real NPC population — not 0 — because the indistinguishability assertion below
     // needs at least one NPC settlement seeded through the actual `NpcSeederService`. 2 is
@@ -59,6 +63,16 @@ describe('GET /api/map (integration)', () => {
     oasisModel = moduleRef.get(getModelToken(Oasis.name));
     settlementModel = moduleRef.get(getModelToken(Settlement.name));
     accountModel = moduleRef.get(getModelToken(Account.name));
+
+    // See `world.integration.spec.ts`'s beforeAll for why: a schema's unique index is built
+    // by Mongoose in the background and isn't guaranteed ready the instant `app.init()`
+    // returns.
+    await Promise.all([
+      worldModel.syncIndexes(),
+      oasisModel.syncIndexes(),
+      settlementModel.syncIndexes(),
+      accountModel.syncIndexes(),
+    ]);
 
     // One real, registered human settlement (so faction/side are actually set — see
     // `MapSettlementView`'s comment on why they're optional in general) to exercise the

@@ -15,11 +15,31 @@ interface ReportsListProps {
 
 const REPORT_TYPE_LABEL_KEY: Record<
   ReportView['type'],
-  'list.scout' | 'list.scoutFailed' | 'list.scoutDetected'
+  | 'list.scout'
+  | 'list.scoutFailed'
+  | 'list.scoutDetected'
+  | 'list.raid'
+  | 'list.assault'
+  | 'list.defense'
+  | 'list.supportLoss'
+  | 'list.oasisRaid'
+  | 'list.buildingDestroyed'
+  | 'list.starvation'
+  | 'list.settle'
+  | 'list.trade'
 > = {
   scout: 'list.scout',
   scoutFailed: 'list.scoutFailed',
   scoutDetected: 'list.scoutDetected',
+  raid: 'list.raid',
+  assault: 'list.assault',
+  defense: 'list.defense',
+  supportLoss: 'list.supportLoss',
+  oasisRaid: 'list.oasisRaid',
+  buildingDestroyed: 'list.buildingDestroyed',
+  starvation: 'list.starvation',
+  settle: 'list.settle',
+  trade: 'list.trade',
 };
 
 /**

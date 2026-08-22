@@ -43,8 +43,8 @@ export type NotificationDocument = HydratedDocument<Notification>;
   // The app has no optimistic-concurrency need here the way `Settlement`/`Movement` do: a
   // notification row is never read-modified-written by more than one command (it is created
   // once, by the triggering command's own transaction, and later updated exactly once, by the
-  // dispatcher, guarded by `deliveredAt: { $exists: false }` in the update filter itself —
-  // see `NotificationDispatchService`). `versionKey: false` for the same reason every other
+  // dispatcher, guarded by `deliveredAt: null` in the update filter itself — see
+  // `NotificationDispatchService`). `versionKey: false` for the same reason every other
   // schema in this codebase disables Mongoose's own `__v`: this app either needs its own
   // application-controlled `version` field (it doesn't, here) or nothing at all, never
   // Mongoose's implicit one.
@@ -71,13 +71,22 @@ export class Notification {
   @Prop({ type: [String] })
   provider?: string[];
 
-  // Absent (not `null`) until the dispatcher successfully drains this row through every
-  // registered provider — the same "absent means never happened" convention `Movement.loot`/
-  // `arriveEventId` already use. Epoch ms, and — per §18's determinism rule, which applies to
-  // every handler, not only combat ones — always `event.dueAt` from the dispatch event that
-  // delivered it, never `Date.now()`.
-  @Prop({ type: Number })
-  deliveredAt?: number;
+  // `null` (never absent) until the dispatcher successfully drains this row through every
+  // registered provider — the same explicit-default convention `Settlement.lastStarvationTickAt`/
+  // `Movement.returnAt` already use, and deliberately NOT the "absent means never happened"
+  // convention `Movement.loot`/`arriveEventId` use for the same reason those two never needed
+  // an index: a MongoDB partial index's `partialFilterExpression` can only ever test a
+  // *restricted* operator subset (`$eq`, `$exists: true`, `$gt`, `$gte`, `$lt`, `$lte`,
+  // `$type`, and the top-level `$and` of these) — notably NOT `$exists: false`, i.e. not "this
+  // field is absent" (see `NotificationSchema.index` below for where this field's very first
+  // shape tried exactly that and MongoDB rejected the index outright at build time). An
+  // always-present `null` default turns "undelivered" into a plain equality test the
+  // restricted subset DOES support, at the cost of one write-time default instead of a
+  // conditional "was this key ever set" read. Epoch ms once stamped, and — per §18's
+  // determinism rule, which applies to every handler, not only combat ones — always
+  // `event.dueAt` from the dispatch event that delivered it, never `Date.now()`.
+  @Prop({ type: Number, default: null })
+  deliveredAt!: number | null;
 
   @Prop({ type: Number })
   createdAt!: number;
@@ -93,7 +102,20 @@ export const NotificationSchema = SchemaFactory.createForClass(Notification);
 // the identical reason — the undelivered set is small and ever-shrinking (a healthy dispatcher
 // drains it within one tick of it being written), so a partial index covers only the rows that
 // query ever actually needs to scan, rather than every notification ever written.
-NotificationSchema.index(
-  { createdAt: 1 },
-  { partialFilterExpression: { deliveredAt: { $exists: false } } },
-);
+//
+// **This exact index, in its original `{ deliveredAt: { $exists: false } }` form, has never
+// once actually existed in any environment.** MongoDB rejects it at build time —
+// `CannotCreateIndex :: Error in specification ... caused by :: Expression not supported in
+// partial index: $not` (`$exists: false` desugars to a `$not`, and a partial filter's operator
+// subset excludes `$not` entirely — see `deliveredAt`'s own doc comment above for the full
+// list of what IS allowed). Mongoose's background `autoIndex` on model registration logs that
+// failure and swallows it rather than throwing, so nothing surfaced until a spec was written
+// that `await`s `syncIndexes()` explicitly and checks its result — every environment before
+// that (dev, CI, prod) had `NotificationDispatchHandler`'s drain query — every 2s, forever —
+// running as a full unindexed collection scan of `notifications` instead. `{ deliveredAt: null
+// }` is the fix: plain equality IS in the supported subset (confirmed by hand against a real
+// MongoDB 7 before landing this), and — because MongoDB's equality-to-null matches both an
+// explicit `null` and a genuinely missing field — this partial filter (and the drain query
+// below that must stay textually identical to it) still correctly selects any row written
+// before this change under the old absent-field convention, with no backfill required.
+NotificationSchema.index({ createdAt: 1 }, { partialFilterExpression: { deliveredAt: null } });

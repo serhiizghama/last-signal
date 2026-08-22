@@ -8,7 +8,12 @@ import {
 } from '@last-signal/game-core';
 
 import type { SettlementDocument } from '../schemas/settlement.schema';
-import { currentLevelOf, toBuildingLevels, upkeepTroopsOf } from './settlements.util';
+import {
+  currentLevelOf,
+  stationedContingentKey,
+  toBuildingLevels,
+  upkeepTroopsOf,
+} from './settlements.util';
 
 // Mongoose (sub)documents are not plain objects — spreading one (`{ ...doc.resources.values }`)
 // pulls in Mongoose's own internal bookkeeping properties (which circularly reference the
@@ -49,12 +54,35 @@ export interface SettlementTroopView {
 // A foreign contingent stationed here as support (M3 §3/§8) — wire shape for
 // `Settlement.stationedTroops`. `ownerAccountId`/`fromSettlementId` ride as strings, same
 // convention as every other id on the wire (see `accountId: String(doc.accountId)` elsewhere
-// in this file's sibling views). Always `[]` today: nothing writes `stationedTroops` until
-// the `support` movement ships in M3c (see that field's schema comment).
+// in this file's sibling views) — kept alongside the names below, not replaced by them,
+// because `MovementsService.recallSupport`/`.evictSupport` are keyed by these exact raw ids.
+//
+// `ownerName`/`fromSettlementName`/`fromSettlementX`/`fromSettlementY` close the debt M3e.2
+// recorded: without them the client had nothing to render but the raw ids themselves, which
+// is not shippable UI, and the M3e.4 evict/recall affordances need to name a contingent's
+// owner anyway. Resolved by the SERVICE (`SettlementsService.resolveStationedContingentNames`),
+// never here — this file stays a pure, DB-free reshape (see `buildSettlementStateView`'s own
+// header comment) — following `MapService.getMapView`'s established "batched queries joined
+// in memory" pattern for owner names, not an N+1 or a `$lookup`.
 export interface SettlementStationedContingentView {
   ownerAccountId: string;
+  ownerName: string;
   fromSettlementId: string;
+  fromSettlementName: string;
+  fromSettlementX: number;
+  fromSettlementY: number;
   troops: SettlementTroopView[];
+}
+
+// One contingent's resolved names, keyed by `stationedContingentKey` (`settlements.util.ts`)
+// — the same merge key that already identifies a contingent on the document identifies its
+// resolved names here. Built once per view build by the service (see that method's own
+// comment) and passed into `buildSettlementStateView` below, which only stitches it on.
+export interface StationedContingentNames {
+  ownerName: string;
+  fromSettlementName: string;
+  fromSettlementX: number;
+  fromSettlementY: number;
 }
 
 // Wire shape for a `trainUnits` order — everything the client needs to render "next unit
@@ -103,10 +131,30 @@ export interface SettlementStateView {
   // `Settlement.awayTroops`'s schema comment for the exploit it closes.
   awayTroops: SettlementTroopView[];
   // Foreign contingents stationed here as support (M3 §3/§8) — this settlement (the host)
-  // pays their Food too. `[]` for every settlement today; see `Settlement.stationedTroops`'s
-  // schema comment.
+  // pays their Food too, and this view is how the HOST sees them (owner/origin names
+  // resolved, per `SettlementStationedContingentView`'s own comment). The OWNER'S side of the
+  // same relationship — "my own contingents stationed at someone else's settlement" — is a
+  // deliberately separate, ownership-asymmetric view: `GET /api/movements/stationed`
+  // (`MovementsService.listStationed`, M3e.4), since the settlement view here is
+  // ownership-checked against the host and an owner cannot read it for a settlement they
+  // don't own.
   stationedTroops: SettlementStationedContingentView[];
   trainingQueue: SettlementTrainingQueueItemView[];
+  // **THIS SETTLEMENT'S OWN Influence only** — `calcInfluence` applied to just its own
+  // `buildings` (see `buildSettlementStateView`'s own comment below), NOT the account-wide
+  // total M1 §7/§13 actually gate on. That real gate — `settlementsAllowed` vs. how many
+  // settlements the account owns — sums `calcInfluence` across EVERY settlement the account
+  // owns (`MovementsService.sendMovement`'s §13 check, `SettlementsService.createSettlement`'s
+  // own check) and is deliberately NOT computed here: this view has no access to an account's
+  // other settlements, and inventing a second, ad-hoc cross-document read just for this one
+  // field would be exactly the kind of aggregation this file's own header comment says it
+  // must not do (a pure, DB-free reshape). For a single-settlement account (still the common
+  // case) this number and the real gate happen to agree, which is precisely why the mismatch
+  // went unnoticed until M3e.6's settle-founding UI needed the real, account-wide number and
+  // had to compute it client-side instead of trusting this field. Any future multi-settlement
+  // UI that needs the real gate must sum this account's settlements itself, the way
+  // `MovementsService`/`SettlementsService` already do — never read this field as a proxy for
+  // it.
   influence: number;
   // The Market's own merchant accounting (§14, M3d.4 — the M3e Market tab's own need):
   // `merchantsTotal` is `merchantsFromMarketLevel(config, marketLevel)`, 0 with no Market
@@ -124,11 +172,14 @@ export interface SettlementStateView {
 
 // Pure reshape of a persisted (already-settled) settlement document into the wire view
 // model. Every derived number goes through the matching game-core formula — nothing here
-// is computed by hand.
+// is computed by hand. `stationedNames` is likewise passed in already resolved (see
+// `SettlementStationedContingentView`'s own comment) rather than looked up here — this
+// function has no database dependency and must stay that way.
 export function buildSettlementStateView(
   config: GameConfig,
   doc: SettlementDocument,
   now: number,
+  stationedNames: ReadonlyMap<string, StationedContingentNames>,
 ): SettlementStateView {
   const buildings = toBuildingLevels(doc.buildings);
   // Real troops, not the `[]` default `calcNetRates`/`calcNetFoodPerHour` fall back to —
@@ -161,11 +212,25 @@ export function buildSettlementStateView(
     })),
     troops: doc.troops.map((t) => ({ unitType: t.unitType, count: t.count })),
     awayTroops: doc.awayTroops.map((t) => ({ unitType: t.unitType, count: t.count })),
-    stationedTroops: doc.stationedTroops.map((contingent) => ({
-      ownerAccountId: String(contingent.ownerAccountId),
-      fromSettlementId: String(contingent.fromSettlementId),
-      troops: contingent.troops.map((t) => ({ unitType: t.unitType, count: t.count })),
-    })),
+    stationedTroops: doc.stationedTroops.map((contingent) => {
+      const names = stationedNames.get(
+        stationedContingentKey(contingent.ownerAccountId, contingent.fromSettlementId),
+      );
+      return {
+        ownerAccountId: String(contingent.ownerAccountId),
+        // Falls back to the raw id when the caller's resolution map has no entry for this
+        // exact key — defensive only (every caller builds `stationedNames` from this same
+        // document's `stationedTroops`, so a miss should never happen in practice), mirroring
+        // `resolveStationedContingentNames`'s own "never fail the read over one stale row"
+        // fallback rather than introducing a second, differently-worded one here.
+        ownerName: names?.ownerName ?? String(contingent.ownerAccountId),
+        fromSettlementId: String(contingent.fromSettlementId),
+        fromSettlementName: names?.fromSettlementName ?? String(contingent.fromSettlementId),
+        fromSettlementX: names?.fromSettlementX ?? 0,
+        fromSettlementY: names?.fromSettlementY ?? 0,
+        troops: contingent.troops.map((t) => ({ unitType: t.unitType, count: t.count })),
+      };
+    }),
     trainingQueue: doc.trainingQueue.map((item) => ({
       id: item.id,
       unitType: item.unitType,
@@ -176,8 +241,10 @@ export function buildSettlementStateView(
       nextCompletesAt: item.nextCompletesAt,
       cost: toPlainResources(item.cost),
     })),
-    // Single-settlement Influence: M1a has no multi-settlement accounts yet (M1b), so this
-    // is `calcInfluence` applied to just this settlement rather than a real cross-account sum.
+    // This settlement's own Influence only — see `SettlementStateView.influence`'s own
+    // comment above for why this is deliberately NOT the account-wide sum M1 §7/§13's real
+    // gate uses, and stale since M3d.1 made multi-settlement accounts real (this comment
+    // used to say otherwise; it didn't age well).
     influence: calcInfluence(config, [buildings]),
     // Every derived number here goes through the matching `game-core` formula — nothing is
     // computed by hand (this view's own established convention, see this function's header

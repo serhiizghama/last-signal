@@ -144,3 +144,63 @@ export function toIncomingMovementView(
   }
   return view;
 }
+
+// `GET /api/movements/stationed` (M3e.4, §8): the caller's OWN contingents sitting stationed
+// at someone ELSE's settlement — the ownership-asymmetric sibling of
+// `SettlementStateView.stationedTroops` (`settlements/settlements.view.ts`). That field is
+// scoped to the HOST (who hosts these units and pays their Food, resolved by
+// `SettlementsService.resolveStationedContingentNames`); this is scoped to the OWNER (who
+// sent them and is the only one who can recall them, §8's `recallSupport`) — two different
+// people looking at the exact same troops. Without this endpoint the owner has no way to see
+// their own away contingents at all: the settlement view is ownership-checked against the
+// host, so an owner cannot read it for a settlement they don't own.
+//
+// No `serverTime`/countdown fields — a stationed contingent has no pending arrival or
+// scheduled event to count down to (§8: it stays until recalled or evicted, indefinitely),
+// unlike every other movement-shaped view in this file.
+export interface StationedContingentSummaryView {
+  hostSettlementId: string;
+  hostSettlementName: string;
+  hostX: number;
+  hostY: number;
+  hostOwnerAccountId: string;
+  hostOwnerName: string;
+  fromSettlementId: string;
+  fromSettlementName: string;
+  troops: UnitCountEntry[];
+}
+
+export interface StationedContingentsView {
+  contingents: StationedContingentSummaryView[];
+}
+
+// Pure reshape for one of the caller's own stationed contingents — `host`/`hostOwnerName`/
+// `fromSettlementName` are passed in already resolved, mirroring `toIncomingMovementView`'s
+// own convention: `MovementsService.listStationed` is the one place that knows how these were
+// batch-resolved (joined in memory, not per-contingent queries), this function only reshapes
+// what it's handed.
+export function toStationedContingentSummaryView(
+  host: {
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    ownerAccountId: string;
+    ownerName: string;
+  },
+  fromSettlementId: string,
+  fromSettlementName: string,
+  troops: UnitCountEntry[],
+): StationedContingentSummaryView {
+  return {
+    hostSettlementId: host.id,
+    hostSettlementName: host.name,
+    hostX: host.x,
+    hostY: host.y,
+    hostOwnerAccountId: host.ownerAccountId,
+    hostOwnerName: host.ownerName,
+    fromSettlementId,
+    fromSettlementName,
+    troops,
+  };
+}

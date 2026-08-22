@@ -1,4 +1,9 @@
-import type { BuildingType, Resources } from '@last-signal/game-core';
+import type {
+  BuildingType,
+  IncomingDetailTier,
+  ResourceKind,
+  Resources,
+} from '@last-signal/game-core';
 
 /**
  * Mirrors the server's `Faction`/`Side` literal unions (see
@@ -51,10 +56,19 @@ export interface SettlementTroopView {
   count: number;
 }
 
-/** Mirrors `SettlementStationedContingentView` in `apps/server/src/settlements/settlements.view.ts`. */
+/**
+ * Mirrors `SettlementStationedContingentView` in `apps/server/src/settlements/settlements.view.ts`.
+ * `ownerName`/`fromSettlementName`/`fromSettlementX`/`fromSettlementY` (M3e.4) close the M3e.2
+ * debt: the raw ids alone were not shippable UI. Both stay on the wire — the ids are what
+ * `recallSupport`/`evictSupport` are keyed by, the names are what `ArmyOverview` renders.
+ */
 export interface SettlementStationedContingentView {
   ownerAccountId: string;
+  ownerName: string;
   fromSettlementId: string;
+  fromSettlementName: string;
+  fromSettlementX: number;
+  fromSettlementY: number;
   troops: SettlementTroopView[];
 }
 
@@ -94,6 +108,16 @@ export interface SettlementStateView {
   stationedTroops: SettlementStationedContingentView[];
   trainingQueue: SettlementTrainingQueueItemView[];
   influence: number;
+  // The Market's own merchant accounting (§14, M3d.4/M3e.6) — mirrors
+  // `SettlementStateView.merchantsTotal`/`.merchantsBusy` in
+  // `apps/server/src/settlements/settlements.view.ts` exactly, including that file's own
+  // rationale: `merchantsTotal` is `merchantsFromMarketLevel(config, marketLevel)` (0 with no
+  // Market built), `merchantsBusy` is the raw occupied count. Free merchants
+  // (`merchantsTotal - merchantsBusy`) is deliberately NOT a third field here either — the
+  // Market tab computes it itself, the same "not a `game-core` formula, just a subtraction of
+  // two already-derived numbers" reasoning the server view already recorded.
+  merchantsTotal: number;
+  merchantsBusy: number;
   serverTime: number;
 }
 
@@ -180,6 +204,62 @@ export interface MovementView {
   serverTime: number;
 }
 
+/**
+ * Mirrors `IncomingMovementView` in `apps/server/src/movements/movements.view.ts` (M3c.8/M3e.4,
+ * §12). Every field beyond the base set is genuinely OPTIONAL, not merely absent-when-zero —
+ * the server never sends `type`/`unitCount` below the `kind` tier and never sends
+ * `units`/`siegeTarget` below `full`. The panel that renders this (`IncomingPanel`) must
+ * render exactly what arrived and never invent a placeholder for a field this tier didn't
+ * unlock — see that component's own comment.
+ */
+export interface IncomingMovementView {
+  id: string;
+  toSettlementId: string;
+  arriveAt: number;
+  origin: { x: number; y: number };
+  originSettlementId: string;
+  ownerAccountId: string;
+  ownerName: string;
+  detailTier: IncomingDetailTier;
+  /** `raid`/`assault` are hostile; `support` is not (it is help, §8) — its own boolean since `type` itself may not be present yet at the `existence` tier. */
+  hostile: boolean;
+  type?: string;
+  unitCount?: number;
+  units?: MovementUnitEntry[];
+  siegeTarget?: string;
+}
+
+/** Mirrors `IncomingMovementsView` — the `GET /api/movements/incoming` response (M3c.8). */
+export interface IncomingMovementsView {
+  movements: IncomingMovementView[];
+  serverTime: number;
+}
+
+/**
+ * Mirrors `StationedContingentSummaryView` in `apps/server/src/movements/movements.view.ts`
+ * (M3e.4, §8) — the caller's OWN contingents stationed at someone ELSE's settlement, the
+ * ownership-asymmetric sibling of `SettlementStationedContingentView` (which is the HOST's
+ * own view of the same troops). Queried live off `Settlement.stationedTroops`, so a
+ * contingent that's been recalled or evicted simply isn't in the response — no client-side
+ * dedup or staleness handling needed, unlike deriving this from movement history would.
+ */
+export interface StationedContingentSummaryView {
+  hostSettlementId: string;
+  hostSettlementName: string;
+  hostX: number;
+  hostY: number;
+  hostOwnerAccountId: string;
+  hostOwnerName: string;
+  fromSettlementId: string;
+  fromSettlementName: string;
+  troops: MovementUnitEntry[];
+}
+
+/** Mirrors `StationedContingentsView` — the `GET /api/movements/stationed` response (M3e.4). */
+export interface StationedContingentsView {
+  contingents: StationedContingentSummaryView[];
+}
+
 /** Mirrors `SendScoutsDto` — the body `POST /api/movements` expects (§6). M2 ships exactly one movement type. */
 export interface SendScoutsInput {
   type: 'scout';
@@ -189,25 +269,43 @@ export interface SendScoutsInput {
 }
 
 /**
- * Mirrors `SendMovementDto` for the three player-initiated movement types M3e.3's attack form
- * adds (§9): `raid`, `assault`, `support`. `scout` keeps its own narrower `SendScoutsInput`
- * (M2c.2, unchanged) — `ScoutForm` never sends a `siegeTarget` and always sends exactly the
- * caller's faction scout type, so widening that interface for this form's sake would only add
- * an always-absent field to every existing scout call site. `siegeTarget` is only ever present
- * when `type === 'assault'` and the army actually includes a siege unit (§7/§9) —
- * `AttackForm` is the one caller and owns leaving it out otherwise, exactly as
- * `MovementsService.sendMovement` itself only ever persists it in that same case.
+ * Mirrors `SendMovementDto` for the four player-initiated movement types this widens to (§9):
+ * `raid`, `assault`, `support` (M3e.3's attack form) and `settle` (M3e.6's settle flow, §13).
+ * `scout` keeps its own narrower `SendScoutsInput` (M2c.2, unchanged) — `ScoutForm` never sends
+ * a `siegeTarget` and always sends exactly the caller's faction scout type, so widening that
+ * interface for this form's sake would only add an always-absent field to every existing scout
+ * call site. `siegeTarget` is only ever present when `type === 'assault'` and the army actually
+ * includes a siege unit (§7/§9) — `AttackForm` is the one caller and owns leaving it out
+ * otherwise, exactly as `MovementsService.sendMovement` itself only ever persists it in that
+ * same case. A `settle` send never carries one either (a Settler convoy has no siege units) —
+ * `SettleForm` simply never sets it, the same way `ScoutForm` never does.
  */
 export interface SendMovementInput {
-  type: 'raid' | 'assault' | 'support';
+  type: 'raid' | 'assault' | 'support' | 'settle';
   fromSettlementId: string;
   target: { x: number; y: number };
   units: MovementUnitEntry[];
   siegeTarget?: string;
 }
 
-/** Mirrors `ReportType` in `apps/server/src/schemas/report.schema.ts`. */
-export type ReportType = 'scout' | 'scoutFailed' | 'scoutDetected';
+/**
+ * Mirrors `ReportType` in `apps/server/src/schemas/report.schema.ts`. M2c.3 shipped the first
+ * three; M3e.5 widens this to the full eleven §15 names — `raid`/`assault` share one payload
+ * shape (`reportPayload.ts`'s `RaidAssaultPayload`) and differ only by this literal.
+ */
+export type ReportType =
+  | 'scout'
+  | 'scoutFailed'
+  | 'scoutDetected'
+  | 'starvation'
+  | 'raid'
+  | 'assault'
+  | 'defense'
+  | 'supportLoss'
+  | 'oasisRaid'
+  | 'buildingDestroyed'
+  | 'settle'
+  | 'trade';
 
 /**
  * Mirrors `ReportView` in `apps/server/src/reports/reports.view.ts`. `payload` stays a loose
@@ -229,5 +327,105 @@ export interface ReportsPageView {
   reports: ReportView[];
   nextCursor: string | null;
   unreadCount: number;
+  serverTime: number;
+}
+
+/** Mirrors `TradeOfferSideView`/`Status` in `apps/server/src/market/market.view.ts` (§14, M3e.6). */
+export type TradeOfferStatus = 'open' | 'accepted' | 'cancelled' | 'expired';
+
+export interface TradeOfferSideView {
+  resource: ResourceKind;
+  amount: number;
+}
+
+/**
+ * Mirrors `TradeOfferView` in `apps/server/src/market/market.view.ts`. `serverTime` rides
+ * along on every response, same convention as every other countdown-bearing view — the
+ * client's countdown to `expiresAt` is driven from it, never the browser's own clock.
+ */
+export interface TradeOfferView {
+  id: string;
+  fromSettlementId: string;
+  give: TradeOfferSideView;
+  want: TradeOfferSideView;
+  merchantsNeeded: number;
+  status: TradeOfferStatus;
+  createdAt: number;
+  expiresAt: number;
+  serverTime: number;
+}
+
+/**
+ * Mirrors `TradeOfferBoardEntryView` — the board (`GET /api/market/offers`, §14) widens the
+ * plain offer view with exactly what the client needs to render it without a second round
+ * trip: whether it's the caller's own, the origin settlement's coordinates, and the owner's
+ * display name.
+ */
+export interface TradeOfferBoardEntryView extends TradeOfferView {
+  mine: boolean;
+  origin: { x: number; y: number };
+  ownerName: string;
+}
+
+/** Mirrors `TradeOfferBoardView` — the `GET /api/market/offers` response. */
+export interface TradeOfferBoardView {
+  offers: TradeOfferBoardEntryView[];
+  serverTime: number;
+}
+
+/**
+ * Mirrors `TradeOfferCancelView` — the `POST /api/market/offers/:id/cancel` response.
+ * `refunded`/`lost` are bare numbers (an offer's `give` names exactly one resource), not a
+ * four-resource bundle — see owner decision F (`docs/PROGRESS.md`): expiry/cancel refunds
+ * 100%, clamped to storage, with any overflow lost, and this is what tells the player which
+ * happened.
+ */
+export interface TradeOfferCancelView {
+  offer: TradeOfferView;
+  refunded: number;
+  lost: number;
+}
+
+/**
+ * Mirrors `TradeAcceptView` — the `POST /api/market/offers/:id/accept` response. The two
+ * movement ids are named by DIRECTION, not by "mine"/"theirs" — see the server view's own
+ * comment for why.
+ */
+export interface TradeAcceptView {
+  offer: TradeOfferView;
+  offererToAccepterMovementId: string;
+  accepterToOffererMovementId: string;
+}
+
+/** Mirrors `MarketExchangeStatus` in `apps/server/src/schemas/market-exchange.schema.ts`. */
+export type MarketExchangeStatus = 'pending' | 'completed';
+
+/**
+ * Mirrors `MarketExchangeView` in `apps/server/src/market/market.view.ts` (§14, M3d.4). Like
+ * `TradeOfferView`, the client's countdown to `completesAt` is driven from `serverTime`, run
+ * locally, never the client's own clock.
+ */
+export interface MarketExchangeView {
+  id: string;
+  settlementId: string;
+  from: ResourceKind;
+  to: ResourceKind;
+  amount: number;
+  output: number;
+  merchantsOccupied: number;
+  status: MarketExchangeStatus;
+  startedAt: number;
+  completesAt: number;
+  serverTime: number;
+}
+
+/**
+ * Mirrors `MarketExchangesView` — the `GET /api/market/exchanges` response (M3e.6): every
+ * PENDING exchange the caller's account owns. Added specifically so the Market tab's
+ * in-progress countdown survives a tab switch or a reload, replacing an earlier
+ * component-state-only workaround — see `ExchangeForm`'s own comment for that history.
+ */
+export interface MarketExchangesView {
+  exchanges: MarketExchangeView[];
   serverTime: number;
 }

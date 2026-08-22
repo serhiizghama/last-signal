@@ -14,6 +14,7 @@ import type { SettlementDocument } from '../schemas/settlement.schema';
 import { Settlement, SettlementSchema } from '../schemas/settlement.schema';
 import type { WorldDocument } from '../schemas/world.schema';
 import { World, WorldSchema } from '../schemas/world.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 
 // Proves the M1 schemas actually work against a real MongoDB replica set
 // (transactions, unique indexes, defaults, float precision) — not just that
@@ -29,7 +30,10 @@ describe('Database (integration)', () => {
   let worldModel: Model<WorldDocument>;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.database }],
+    });
     const uri = replSet.getUri('last-signal-db-test');
 
     moduleRef = await Test.createTestingModule({

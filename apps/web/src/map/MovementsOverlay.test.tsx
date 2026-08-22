@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchMySettlements } from '../api/endpoints';
-import type { MovementView } from '../api/types';
+import type { MovementView, StationedContingentSummaryView } from '../api/types';
 import { SETTLEMENTS_MINE_KEY } from '../base/settlementCache';
 import mapRu from '../i18n/locales/ru/map.json';
 import { MovementsOverlay } from './MovementsOverlay';
@@ -51,6 +51,12 @@ function stubFetch(
     }
     if (method === 'GET' && url === '/api/movements/mine') {
       return Promise.resolve(jsonResponse(movements));
+    }
+    // `MovementsOverlay` now also queries this on every render (M3e.4) — a stable empty
+    // default keeps every test above the `stationed support contingents` describe block
+    // below unaffected; those tests override it via `routes`.
+    if (method === 'GET' && url === '/api/movements/stationed') {
+      return Promise.resolve(jsonResponse({ contingents: [] }));
     }
     return Promise.reject(new Error(`Unhandled request: ${key}`));
   });
@@ -313,5 +319,126 @@ describe('MovementsOverlay', () => {
     // `survivors`, not `units`.
     expect(screen.getByText(/Дозорный ×1/)).toBeInTheDocument();
     expect(screen.queryByText(mapRu.movements.cancel)).not.toBeInTheDocument();
+  });
+
+  // M3e.4, §8: the owner's own recall lever. Originally derived from movement history (no
+  // live "my contingents stationed elsewhere" endpoint existed), which had a real defect: the
+  // original `support` movement stays `done` forever even after a recall/evict, so the
+  // derived row would keep offering to recall a contingent that was already gone. Replaced by
+  // `GET /api/movements/stationed` (`useStationedQuery`), queried live off
+  // `Settlement.stationedTroops` — see `StationedContingentSummaryView`'s own comment.
+  describe('stationed support contingents (§8 recall)', () => {
+    function stationedFixture(
+      overrides: Partial<StationedContingentSummaryView> = {},
+    ): StationedContingentSummaryView {
+      return {
+        hostSettlementId: 'set-host',
+        hostSettlementName: 'Форт Хозяина',
+        hostX: 9,
+        hostY: -3,
+        hostOwnerAccountId: 'acc-host',
+        hostOwnerName: 'Хозяин',
+        fromSettlementId: 'set-own',
+        fromSettlementName: 'Форт Скитальца',
+        troops: [{ unitType: 'exoTrooper', count: 2 }],
+        ...overrides,
+      };
+    }
+
+    it('a stationed contingent renders as a recallable row, separate from the open-movements list', async () => {
+      renderOverlay([], {
+        'GET /api/movements/stationed': () => jsonResponse({ contingents: [stationedFixture()] }),
+      });
+      await waitFor(() =>
+        expect(screen.getByText(mapRu.movements.stationedTitle)).toBeInTheDocument(),
+      );
+
+      expect(screen.getByText('У поселения «Форт Хозяина» (9:-3)')).toBeInTheDocument();
+      expect(screen.getByText(mapRu.movements.recall)).toBeInTheDocument();
+      expect(screen.queryByText(mapRu.movements.title)).not.toBeInTheDocument();
+    });
+
+    it('multiple stationed contingents at different hosts each render their own row', async () => {
+      const atHostA = stationedFixture();
+      const atHostB = stationedFixture({
+        hostSettlementId: 'set-host-2',
+        hostSettlementName: 'Форт Другого',
+        hostX: 1,
+        hostY: 1,
+      });
+      renderOverlay([], {
+        'GET /api/movements/stationed': () => jsonResponse({ contingents: [atHostA, atHostB] }),
+      });
+
+      await waitFor(() => expect(screen.getAllByText(mapRu.movements.recall)).toHaveLength(2));
+      expect(screen.getByText('У поселения «Форт Хозяина» (9:-3)')).toBeInTheDocument();
+      expect(screen.getByText('У поселения «Форт Другого» (1:1)')).toBeInTheDocument();
+    });
+
+    it('recall posts {hostSettlementId, fromSettlementId} — keyed by the raw ids, not any name', async () => {
+      const { fetchMock } = renderOverlay([], {
+        'GET /api/movements/stationed': () => jsonResponse({ contingents: [stationedFixture()] }),
+        'POST /api/movements/recall': () =>
+          jsonResponse(
+            movementFixture({
+              id: 'move-recall',
+              type: 'support',
+              status: 'returning',
+              returnAt: 60_000,
+            }),
+          ),
+      });
+      await waitFor(() => expect(screen.getByText(mapRu.movements.recall)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByText(mapRu.movements.recall));
+
+      await waitFor(() => {
+        const call = fetchMock.mock.calls.find(
+          ([url, init]) =>
+            url === '/api/movements/recall' && (init as RequestInit | undefined)?.method === 'POST',
+        );
+        expect(call).toBeDefined();
+        expect(JSON.parse((call?.[1] as RequestInit).body as string)).toEqual({
+          hostSettlementId: 'set-host',
+          fromSettlementId: 'set-own',
+        });
+      });
+    });
+
+    // The phantom-row defect closed by switching to a server-backed, live-queried endpoint
+    // (team-lead follow-up): after a successful recall, the invalidated `stationed` query
+    // refetches to an empty list — by construction, not by a client-side guess — and the row
+    // (and its recall button) disappears rather than lingering to offer recalling something
+    // that's already gone.
+    it('after a successful recall, the query is invalidated and the contingent no longer offers recall once it resolves', async () => {
+      let stationedCallCount = 0;
+      renderOverlay([], {
+        'GET /api/movements/stationed': () => {
+          stationedCallCount += 1;
+          return jsonResponse({
+            contingents: stationedCallCount === 1 ? [stationedFixture()] : [],
+          });
+        },
+        'POST /api/movements/recall': () =>
+          jsonResponse(
+            movementFixture({
+              id: 'move-recall',
+              type: 'support',
+              status: 'returning',
+              returnAt: 60_000,
+            }),
+          ),
+      });
+      await waitFor(() => expect(screen.getByText(mapRu.movements.recall)).toBeInTheDocument());
+      expect(stationedCallCount).toBe(1);
+
+      fireEvent.click(screen.getByText(mapRu.movements.recall));
+
+      await waitFor(() => expect(stationedCallCount).toBeGreaterThanOrEqual(2));
+      await waitFor(() =>
+        expect(screen.queryByText(mapRu.movements.recall)).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByText(mapRu.movements.stationedTitle)).not.toBeInTheDocument();
+    });
   });
 });

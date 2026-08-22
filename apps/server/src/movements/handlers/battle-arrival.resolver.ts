@@ -407,7 +407,7 @@ export class BattleArrivalResolver implements MovementArrivalResolver {
       ],
       { session },
     );
-    await this.notificationsService.enqueueForReports(created, session);
+    await this.notificationsService.enqueueForReports(created, event.dueAt, session);
 
     await turnAroundOutboundMovement(
       movement,
@@ -621,7 +621,7 @@ export class BattleArrivalResolver implements MovementArrivalResolver {
     // defender, every affected supporter, and the `buildingDestroyed` recipient when a siege
     // pass changed a level): `enqueueForReports` is the shared hook every combat-report
     // writer in this codebase calls, see its own comment (`notifications.service.ts`).
-    await this.notificationsService.enqueueForReports(created, session);
+    await this.notificationsService.enqueueForReports(created, event.dueAt, session);
   }
 
   // Writes the defender's `troops` (home contingent survivors), `stationedTroops` (every

@@ -18,6 +18,7 @@ import { CreateOfferDto } from './dto/create-offer.dto';
 import { ExchangeDto } from './dto/exchange.dto';
 import { MarketService } from './market.service';
 import type {
+  MarketExchangesView,
   MarketExchangeView,
   TradeAcceptView,
   TradeOfferBoardView,
@@ -92,8 +93,8 @@ export class MarketController {
   // The world exchange (§14, M3d.4) — deliberately its own top-level route, not nested under
   // `offers`: an exchange has no offer document, no counterparty, and nothing on the board.
   // 201 (Nest's default for `@Post`, left unoverridden): unlike `cancel`/`accept` above, this
-  // genuinely creates a new resource — a `MarketExchange` document — at no URL of its own yet
-  // (M3e may add a `GET` for it), the same shape `createOffer` above already returns 201 for.
+  // genuinely creates a new resource — a `MarketExchange` document — at
+  // `GET exchanges` below, the same shape `createOffer` above already returns 201 for.
   @Post('exchange')
   async exchange(
     @CurrentAccount() account: AccountDocument,
@@ -108,5 +109,16 @@ export class MarketController {
       dto.amount,
       Date.now(),
     );
+  }
+
+  // M3e.6, §14: the caller's own PENDING exchanges, across every settlement it owns — closes
+  // the gap M3d.4's own schema comment promised and M3e.6 first tried to route around with a
+  // client-side workaround (see `MarketService.listExchanges`'s own comment). Registered after
+  // `POST exchange` rather than up with `GET offers`: this is the exchange feature's own
+  // reader, not the board's, and grouping it with the feature it reads reads clearer than
+  // grouping every literal-segment `GET` together regardless of topic.
+  @Get('exchanges')
+  async exchanges(@CurrentAccount() account: AccountDocument): Promise<MarketExchangesView> {
+    return this.marketService.listExchanges(account._id, Date.now());
   }
 }

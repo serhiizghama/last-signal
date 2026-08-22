@@ -160,6 +160,7 @@ export class BuildCompleteHandler implements EventHandler {
       updated.accountId,
       NOTIFICATION_KIND_BUILD_COMPLETE,
       { settlementId: String(updated._id), buildingType: item.type, level: newLevel },
+      event.dueAt,
       session,
     );
   }

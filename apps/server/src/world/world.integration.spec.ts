@@ -13,6 +13,7 @@ import type { OasisDocument } from '../schemas/oasis.schema';
 import { Oasis } from '../schemas/oasis.schema';
 import type { WorldDocument } from '../schemas/world.schema';
 import { World } from '../schemas/world.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 import { WorldService } from './world.service';
 
 // Tiles sort deterministically so two coordinate lists (actual vs. expected, or before vs.
@@ -34,7 +35,10 @@ describe('World bootstrap + oases (integration)', () => {
   let oasisModel: Model<OasisDocument>;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.world }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-world-test');
     // NPC seeding is covered by its own suite (`npc/npc-seeder.integration.spec.ts`) — off
     // here so `app.init()`'s bootstrap stays fast and this file's oasis/world assertions
@@ -57,6 +61,18 @@ describe('World bootstrap + oases (integration)', () => {
     worldService = moduleRef.get(WorldService);
     worldModel = moduleRef.get(getModelToken(World.name));
     oasisModel = moduleRef.get(getModelToken(Oasis.name));
+
+    // Mongoose builds a schema's indexes (here, `World.key`'s unique index) in the
+    // background on model registration — `app.init()` above does not wait for that to
+    // finish. The "two concurrent bootstrap calls" race test below depends on that unique
+    // index already being enforced (it's what makes `WorldService.createWorld` race-safe —
+    // see that method's own comment), so it must exist before any test runs, exactly like
+    // `database.integration.spec.ts`'s own `syncIndexes()` call documents for the same
+    // reason. Observed to actually bite under real machine load (a background build still
+    // in flight when this test started), which is why every other AppModule-booted spec in
+    // this suite now does the same for every model it retrieves — see each of their own
+    // `beforeAll`s.
+    await worldModel.syncIndexes();
   }, 60_000);
 
   afterAll(async () => {

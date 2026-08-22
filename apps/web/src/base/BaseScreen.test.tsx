@@ -8,6 +8,7 @@ import {
   DEFAULT_CONFIG,
   calcBuildCost,
   calcBuildTimeMs,
+  calcInfluence,
   calcNetFoodPerHour,
   calcNetRates,
   calcStorageCaps,
@@ -138,6 +139,8 @@ function settlementFixture(overrides: Partial<SettlementStateView> = {}): Settle
     stationedTroops: [],
     trainingQueue: [],
     influence: 0,
+    merchantsTotal: 0,
+    merchantsBusy: 0,
     serverTime: 0,
     ...overrides,
   };
@@ -185,6 +188,12 @@ function stubFetch(
         return Promise.resolve(
           jsonResponse({ reports: [], nextCursor: null, unreadCount: 0, serverTime: 0 }),
         );
+      }
+      // `IncomingPanel` (M3e.4, rendered by `BaseScreen`) queries this itself — none of this
+      // file's tests exercise the incoming panel (see `IncomingPanel.test.tsx` for that), so a
+      // stable empty list keeps every existing scenario here unaffected.
+      if (method === 'GET' && url === '/api/movements/incoming') {
+        return Promise.resolve(jsonResponse({ movements: [], serverTime: 0 }));
       }
       return Promise.reject(new Error(`Unhandled request: ${key}`));
     }),
@@ -678,7 +687,14 @@ describe('Barracks training section', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <BaseScreen settlement={settlement} account={ACCOUNT_NO_FACTION} onNavigateTab={() => {}} />
+        <BaseScreen
+          settlement={settlement}
+          account={ACCOUNT_NO_FACTION}
+          onNavigateTab={() => {}}
+          totalInfluence={0}
+          settlementCount={1}
+          onEnterSettleMode={() => {}}
+        />
       </QueryClientProvider>,
     );
     await flushLoad();
@@ -991,14 +1007,31 @@ describe('Barracks training section', () => {
   });
 });
 
+// The panel's own display now reads the ACCOUNT-WIDE Influence (`SettlementGate`'s
+// `calcInfluence` summed over every settlement `GET /api/settlements/mine` returns), not
+// `SettlementStateView.influence` (one settlement's own number — see that field's own comment
+// in `apps/server/src/settlements/settlements.view.ts` for why it can no longer serve this
+// purpose: it would let a two-settlement account see a stale progress number next to an
+// enabled Found button). These two tests therefore drive the number through real `buildings`
+// and `calcInfluence`, never a bare `influence` override disconnected from them — for a
+// single-settlement fixture (`stubFetch` always returns exactly one), that IS the account-wide
+// total, computed the same way `SettlementGate` computes it.
 describe('Influence panel', () => {
   it('shows current Influence and progress toward the next settlement threshold', async () => {
     const threshold = DEFAULT_CONFIG.influence.settlementThresholds[0];
     if (threshold === undefined) {
       throw new Error('DEFAULT_CONFIG.influence.settlementThresholds is empty');
     }
-    const influence = threshold - 48;
-    const settlement = settlementFixture({ influence });
+    // A lone Command Center (`influenceWeight` 3, `config/buildings.ts`) well below any
+    // threshold — real buildings, real `calcInfluence`, not a hand-picked number.
+    const buildings: SettlementBuildingView[] = [
+      { id: 'b-cc', type: 'commandCenter', level: 5, slot: 0 },
+    ];
+    const levels: BuildingLevels = buildings.map((b) => ({ type: b.type, level: b.level }));
+    const influence = calcInfluence(DEFAULT_CONFIG, [levels]);
+    expect(influence).toBeLessThan(threshold); // sanity: this fixture really exercises "not yet"
+
+    const settlement = settlementFixture({ buildings });
     renderBase(settlement);
     await flushLoad();
 
@@ -1011,20 +1044,25 @@ describe('Influence panel', () => {
   });
 
   it('shows the at-cap message once settlementsAllowed reports the account has reached the settlement cap', async () => {
-    const lastThreshold =
-      DEFAULT_CONFIG.influence.settlementThresholds[
-        DEFAULT_CONFIG.influence.settlementThresholds.length - 1
-      ];
-    if (lastThreshold === undefined) {
-      throw new Error('DEFAULT_CONFIG.influence.settlementThresholds is empty');
-    }
-    const influence = lastThreshold + 40;
+    // Every non-Command-Center building has `influenceWeight` 1 (`config/buildings.ts`) — six
+    // of them at their max level (20 each, `maxLevel`) is 120, well past any realistic last
+    // threshold; the sanity check below is what actually proves it, not this comment.
+    const buildings: SettlementBuildingView[] = [
+      { id: 'b-cc', type: 'commandCenter', level: 20, slot: 0 },
+      { id: 'b-sy', type: 'scrapYard', level: 20, slot: 1 },
+      { id: 'b-fr', type: 'fuelRefinery', level: 20, slot: 2 },
+      { id: 'b-ew', type: 'electronicsWorkshop', level: 20, slot: 3 },
+      { id: 'b-wh', type: 'warehouse', level: 20, slot: 4 },
+      { id: 'b-cs', type: 'coldStorage', level: 20, slot: 5 },
+    ];
+    const levels: BuildingLevels = buildings.map((b) => ({ type: b.type, level: b.level }));
+    const influence = calcInfluence(DEFAULT_CONFIG, [levels]);
     // Sanity check against the live `game-core` formula, not an assumption about the numbers.
     expect(settlementsAllowed(DEFAULT_CONFIG, influence)).toBe(
       DEFAULT_CONFIG.influence.maxSettlements,
     );
 
-    const settlement = settlementFixture({ influence });
+    const settlement = settlementFixture({ buildings });
     renderBase(settlement);
     await flushLoad();
 

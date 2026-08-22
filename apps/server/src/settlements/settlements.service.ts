@@ -61,10 +61,11 @@ import {
   currentLevelOf,
   isBuildingType,
   isUnitType,
+  stationedContingentKey,
   toBuildingLevels,
   upkeepTroopsOf,
 } from './settlements.util';
-import type { SettlementStateView } from './settlements.view';
+import type { SettlementStateView, StationedContingentNames } from './settlements.view';
 import { buildSettlementStateView } from './settlements.view';
 
 // Every component of `cost` that `available` falls short of, keyed by resource kind —
@@ -115,7 +116,11 @@ export class SettlementsService {
     this.assertValidId(settlementId);
     return this.runCommand(async (session) => {
       const settled = await this.settleSettlementDoc(settlementId, accountId, now, session);
-      return buildSettlementStateView(this.config, settled, now);
+      const stationedNames = await this.resolveStationedContingentNames(
+        settled.stationedTroops,
+        session,
+      );
+      return buildSettlementStateView(this.config, settled, now, stationedNames);
     });
   }
 
@@ -231,7 +236,11 @@ export class SettlementsService {
         throw new VersionConflictError();
       }
 
-      return buildSettlementStateView(this.config, updated, now);
+      const stationedNames = await this.resolveStationedContingentNames(
+        updated.stationedTroops,
+        session,
+      );
+      return buildSettlementStateView(this.config, updated, now, stationedNames);
     });
   }
 
@@ -295,7 +304,11 @@ export class SettlementsService {
         throw new VersionConflictError();
       }
 
-      return buildSettlementStateView(this.config, updated, now);
+      const stationedNames = await this.resolveStationedContingentNames(
+        updated.stationedTroops,
+        session,
+      );
+      return buildSettlementStateView(this.config, updated, now, stationedNames);
     });
   }
 
@@ -453,7 +466,11 @@ export class SettlementsService {
         throw new VersionConflictError();
       }
 
-      return buildSettlementStateView(this.config, updated, now);
+      const stationedNames = await this.resolveStationedContingentNames(
+        updated.stationedTroops,
+        session,
+      );
+      return buildSettlementStateView(this.config, updated, now, stationedNames);
     });
   }
 
@@ -614,7 +631,15 @@ export class SettlementsService {
             );
           }
 
-          result = buildSettlementStateView(this.config, created, now);
+          // Always `[]` for a brand-new settlement (M1 §4's starting composition) — the
+          // resolver's own empty-array short circuit means this never issues a query, kept
+          // here anyway (rather than a hand-rolled `new Map()`) so every `buildSettlementStateView`
+          // call site goes through the exact same resolution path with no special case.
+          const stationedNames = await this.resolveStationedContingentNames(
+            created.stationedTroops,
+            session,
+          );
+          result = buildSettlementStateView(this.config, created, now, stationedNames);
         });
         return result as SettlementStateView;
       } catch (error) {
@@ -814,6 +839,66 @@ export class SettlementsService {
       throw new VersionConflictError();
     }
     return updated;
+  }
+
+  // M3e.4 (§17): closes the debt M3e.2 recorded — `SettlementStationedContingentView` used
+  // to carry only `ownerAccountId`/`fromSettlementId`, so a stationed contingent rendered as
+  // raw 24-hex ObjectIds in the client's army overview, which is not shippable UI, and the
+  // M3e.4 evict/recall affordances need to name a contingent's owner anyway.
+  //
+  // Two batched queries joined in memory, never an N+1 and never a `$lookup` — the exact
+  // pattern `MapService.getMapView` already established for owner names at ~150 settlements
+  // (`MovementsService.listIncoming` reuses the same pattern for an incoming movement's
+  // origin/owner). `buildSettlementStateView` stays a pure, DB-free reshape (its own header
+  // comment) and only stitches in whatever this method resolved, keyed by
+  // `stationedContingentKey` — the same merge key that already identifies a contingent on
+  // the document.
+  //
+  // Called from every method that returns a `SettlementStateView` (`getSettlementState`,
+  // `startBuild`, `cancelBuild`, `trainUnits`, `createSettlement`) — even the ones that never
+  // touch `stationedTroops` themselves — so the client's `ArmyOverview` never renders a
+  // resolved copy of a settlement from one command and an unresolved one from another.
+  // Short-circuits to an empty map with no query at all when `stationedTroops` is empty
+  // (every fresh settlement, and most existing ones), which is also why `createSettlement`
+  // can call this uniformly instead of special-casing "a brand-new settlement never has any".
+  private async resolveStationedContingentNames(
+    stationedTroops: SettlementDocument['stationedTroops'],
+    session: ClientSession,
+  ): Promise<Map<string, StationedContingentNames>> {
+    if (stationedTroops.length === 0) {
+      return new Map();
+    }
+
+    const ownerIds = [...new Set(stationedTroops.map((c) => String(c.ownerAccountId)))];
+    const originIds = [...new Set(stationedTroops.map((c) => String(c.fromSettlementId)))];
+    const [owners, origins] = await Promise.all([
+      this.accountModel.find({ _id: { $in: ownerIds } }, 'name', { session }),
+      this.settlementModel.find({ _id: { $in: originIds } }, 'name x y', { session }),
+    ]);
+    const ownerNameById = new Map(owners.map((a) => [String(a._id), a.name]));
+    const originById = new Map(origins.map((s) => [String(s._id), s]));
+
+    const namesByKey = new Map<string, StationedContingentNames>();
+    for (const contingent of stationedTroops) {
+      const key = stationedContingentKey(contingent.ownerAccountId, contingent.fromSettlementId);
+      const origin = originById.get(String(contingent.fromSettlementId));
+      namesByKey.set(key, {
+        // Falls back to the raw id — same "never fail a read model over one stale row"
+        // convention `MapService.getMapView`/`MovementsService.listIncoming` already use,
+        // just as a placeholder string rather than a dropped row: a contingent still eats
+        // this settlement's Food whether or not its owner/origin happens to resolve, so it
+        // can't simply be omitted the way a stale map marker or incoming-movement row can.
+        // Unreachable in practice today — accounts and settlements are never deleted (v1) —
+        // same defensive-only status as `MovementsService.returnStationedContingent`'s own
+        // `errors.movement.originGone`.
+        ownerName:
+          ownerNameById.get(String(contingent.ownerAccountId)) ?? String(contingent.ownerAccountId),
+        fromSettlementName: origin?.name ?? String(contingent.fromSettlementId),
+        fromSettlementX: origin?.x ?? 0,
+        fromSettlementY: origin?.y ?? 0,
+      });
+    }
+    return namesByKey;
   }
 
   // The ownership-checked entry point: every public command method in this class funnels

@@ -8,10 +8,24 @@ import type { MapView, ReportsPageView, ReportView } from '../api/types';
 import reportsRu from '../i18n/locales/ru/reports.json';
 import { resetSocketForTests } from '../realtime/socketClient';
 import { useReportsRealtime } from '../realtime/useReportsRealtime';
+import { ReportDetail } from './ReportDetail';
 import type {
+  BuildingDestroyedPayload,
+  DefensePayload,
+  OasisRaidBattlePayload,
+  OasisRaidTargetNotFoundPayload,
+  RaidAssaultBattlePayload,
+  RaidAssaultTargetNotFoundPayload,
   ScoutCombatPayload,
   ScoutDetectedPayload,
   ScoutTargetNotFoundPayload,
+  SettleFailedPayload,
+  SettleFailureReason,
+  SettleFoundedPayload,
+  StarvationOwnerPayload,
+  StarvationSupporterPayload,
+  SupportLossPayload,
+  TradePayload,
 } from './reportPayload';
 import { ReportsScreen } from './ReportsScreen';
 
@@ -70,6 +84,223 @@ function targetNotFoundPayload(
   };
 }
 
+// The §0 loot row's own worked numbers (`docs/M3_DESIGN_DECISIONS.md`) — 93 surviving Brutes
+// vs a Torcher-20 defence behind a Hidden Cache L5, reused verbatim rather than inventing a
+// fresh set of army numbers, so a reader who knows that table can sanity-check this fixture at
+// a glance.
+function raidAssaultBattlePayload(
+  overrides: Partial<RaidAssaultBattlePayload> = {},
+): RaidAssaultBattlePayload {
+  return {
+    movementId: 'move-raid-1',
+    fromSettlementId: 'set-own',
+    toSettlementId: 'set-npc',
+    target: { x: 3, y: -2 },
+    kind: 'raid',
+    attacker: {
+      sent: [{ unitType: 'brute', count: 100 }],
+      losses: [{ unitType: 'brute', count: 7 }],
+      survivors: [{ unitType: 'brute', count: 93 }],
+    },
+    defenderLosses: [{ unitType: 'torcher', count: 19 }],
+    atkPts: 4000,
+    defPts: 700,
+    x: 0.073208,
+    attackerLossFraction: 0.068214,
+    defenderLossFraction: 0.931786,
+    wallFactor: 1,
+    defenderWallLevel: 0,
+    attackerPrevailed: true,
+    lootCapacity: 5580,
+    loot: { scrap: 2335.7, fuel: 535.7, electronics: 0, food: 1335.7 },
+    lootCapacityBound: false,
+    hiddenCacheProtection: 664.3,
+    ...overrides,
+  };
+}
+
+function raidAssaultTargetNotFoundPayload(
+  overrides: Partial<RaidAssaultTargetNotFoundPayload> = {},
+): RaidAssaultTargetNotFoundPayload {
+  return {
+    movementId: 'move-raid-2',
+    fromSettlementId: 'set-own',
+    target: { x: 5, y: 5 },
+    reason: 'targetNotFound',
+    ...overrides,
+  };
+}
+
+function defensePayload(overrides: Partial<DefensePayload> = {}): DefensePayload {
+  return {
+    movementId: 'move-def-1',
+    fromSettlementId: 'set-npc',
+    toSettlementId: 'set-own',
+    attackerAccountId: 'acc-npc',
+    target: { x: 1, y: 1 },
+    kind: 'assault',
+    attacker: {
+      sent: [{ unitType: 'brute', count: 50 }],
+      losses: [{ unitType: 'brute', count: 50 }],
+      survivors: [],
+    },
+    home: {
+      losses: [{ unitType: 'torcher', count: 5 }],
+      survivors: [{ unitType: 'torcher', count: 15 }],
+    },
+    stationedLosses: [
+      {
+        ownerAccountId: 'acc-npc',
+        fromSettlementId: 'set-npc',
+        losses: [{ unitType: 'torcher', count: 2 }],
+      },
+    ],
+    lootTaken: { scrap: 0, fuel: 0, electronics: 0, food: 0 },
+    atkPts: 2000,
+    defPts: 2500,
+    x: 1,
+    attackerLossFraction: 1,
+    defenderLossFraction: 0.1,
+    wallFactor: 1,
+    defenderWallLevel: 5,
+    attackerPrevailed: false,
+    ...overrides,
+  };
+}
+
+function supportLossPayload(overrides: Partial<SupportLossPayload> = {}): SupportLossPayload {
+  return {
+    movementId: 'move-sup-1',
+    hostSettlementId: 'set-npc',
+    at: 12_000,
+    losses: [{ unitType: 'torcher', count: 3 }],
+    ...overrides,
+  };
+}
+
+function oasisRaidBattlePayload(
+  overrides: Partial<OasisRaidBattlePayload> = {},
+): OasisRaidBattlePayload {
+  return {
+    movementId: 'move-oasis-1',
+    fromSettlementId: 'set-own',
+    toOasisId: 'oasis-1',
+    target: { x: 7, y: 7 },
+    kind: 'raid',
+    attacker: {
+      sent: [{ unitType: 'brute', count: 20 }],
+      losses: [{ unitType: 'brute', count: 2 }],
+      survivors: [{ unitType: 'brute', count: 18 }],
+    },
+    defendersMet: [{ unitType: 'feralDog', count: 15 }],
+    defenderLosses: [{ unitType: 'feralDog', count: 15 }],
+    atkPts: 800,
+    defPts: 375,
+    x: 0.3,
+    attackerLossFraction: 0.1,
+    defenderLossFraction: 1,
+    wallFactor: 1,
+    defenderWallLevel: 0,
+    attackerPrevailed: true,
+    lootCapacity: 1080,
+    lootCapacityBound: false,
+    foodTaken: 900,
+    ...overrides,
+  };
+}
+
+function oasisRaidTargetNotFoundPayload(
+  overrides: Partial<OasisRaidTargetNotFoundPayload> = {},
+): OasisRaidTargetNotFoundPayload {
+  return {
+    movementId: 'move-oasis-2',
+    fromSettlementId: 'set-own',
+    target: { x: 8, y: 8 },
+    reason: 'targetNotFound',
+    ...overrides,
+  };
+}
+
+function buildingDestroyedPayload(
+  overrides: Partial<BuildingDestroyedPayload> = {},
+): BuildingDestroyedPayload {
+  return {
+    movementId: 'move-bd-1',
+    fromSettlementId: 'set-npc',
+    toSettlementId: 'set-own',
+    wallLevelBefore: 10,
+    wallLevelAfter: 7,
+    siegeTarget: 'warehouse',
+    targetLevelBefore: 5,
+    targetLevelAfter: 4,
+    storageClamped: { scrap: 120, fuel: 0, electronics: 0, food: 0 },
+    ...overrides,
+  };
+}
+
+function starvationOwnerPayload(
+  overrides: Partial<StarvationOwnerPayload> = {},
+): StarvationOwnerPayload {
+  return {
+    settlementId: 'set-own',
+    at: 20_000,
+    killedTroops: [{ unitType: 'lookout', count: 1 }],
+    killedStationed: [
+      {
+        ownerAccountId: 'acc-npc',
+        fromSettlementId: 'set-npc',
+        troops: [{ unitType: 'torcher', count: 2 }],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function starvationSupporterPayload(
+  overrides: Partial<StarvationSupporterPayload> = {},
+): StarvationSupporterPayload {
+  return {
+    settlementId: 'set-npc',
+    fromSettlementId: 'set-own',
+    at: 21_000,
+    killedTroops: [{ unitType: 'torcher', count: 4 }],
+    ...overrides,
+  };
+}
+
+function settleFoundedPayload(overrides: Partial<SettleFoundedPayload> = {}): SettleFoundedPayload {
+  return {
+    movementId: 'move-settle-1',
+    fromSettlementId: 'set-own',
+    target: { x: 20, y: 20 },
+    founded: true,
+    newSettlementId: 'set-new',
+    ...overrides,
+  };
+}
+
+function settleFailedPayload(
+  reason: SettleFailureReason,
+  overrides: Partial<SettleFailedPayload> = {},
+): SettleFailedPayload {
+  return {
+    movementId: 'move-settle-2',
+    fromSettlementId: 'set-own',
+    target: { x: 21, y: 21 },
+    founded: false,
+    reason,
+    ...overrides,
+  };
+}
+
+function tradePayload(overrides: Partial<TradePayload> = {}): TradePayload {
+  return {
+    tradeOfferId: 'offer-1',
+    merchantsFreed: false,
+    ...overrides,
+  };
+}
+
 function reportFixture(overrides: Partial<ReportView> = {}): ReportView {
   return {
     id: 'rep-1',
@@ -94,6 +325,19 @@ const MAP_VIEW: MapView = {
       ownerName: 'Странник',
       ownerFaction: 'engineers',
       ownerSide: 'silence',
+    },
+    // The `settle` report's own `newSettlementId` (M3e.5) — a freshly founded settlement is
+    // ordinary public map data the instant it exists (§5), so `SettleReportBody` resolves its
+    // name the same way `ScoutDetectedReportBody` resolves an attacker's.
+    {
+      id: 'set-new',
+      x: 20,
+      y: 20,
+      name: 'Форт-Юг',
+      ownerAccountId: 'acc-own',
+      ownerName: 'Игрок',
+      ownerFaction: 'raiders',
+      ownerSide: 'beacon',
     },
   ],
   oases: [],
@@ -468,6 +712,483 @@ describe('ReportsScreen — report detail per type', () => {
 
     expect(screen.getByText(/Форпост/)).toBeInTheDocument();
     expect(screen.getByText(/Странник/)).toBeInTheDocument();
+  });
+});
+
+describe('ReportsScreen — M3e.5 report bodies', () => {
+  it('renders an assault report (attacker side) with a siege pass and loot still in transit — no lootDelivered/lootLost yet, and no zero standing in for "delivered"', async () => {
+    const payload = raidAssaultBattlePayload({
+      kind: 'assault',
+      wallLevelBefore: 10,
+      wallLevelAfter: 7,
+      siegeTarget: 'warehouse',
+      targetLevelBefore: 5,
+      targetLevelAfter: 4,
+      wallPointsSpent: 68.28,
+      wallPointsDiscarded: 11.72,
+      buildingPointsSpent: 0,
+      buildingPointsDiscarded: 0,
+    });
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-assault',
+            type: 'assault',
+            read: false,
+            payload: payload as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      { 'GET /api/reports/rep-assault': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.assault));
+    await screen.findByText(reportsRu.detail.raidAssault.titleAssault);
+
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain('Громила ×100'); // sent
+    expect(detail.textContent).toContain('Громила ×93'); // survivors
+    expect(detail.textContent).toContain('Громила ×7'); // losses
+    expect(detail.textContent).toContain('Поджигатель ×19'); // defender losses
+
+    expect(detail.textContent).toContain('Стена: ур. 10 → ур. 7');
+    expect(detail.textContent).toContain('Склад: ур. 5 → ур. 4');
+
+    const loot = container.querySelector('.report-detail__resources') as HTMLElement;
+    expect(loot.textContent).toContain(Math.floor(2335.7).toLocaleString('ru-RU'));
+
+    // Not home yet: no delivered/lost section, and definitely no "0" standing in for it.
+    expect(
+      screen.queryByText(reportsRu.detail.raidAssault.lootDeliveredTitle),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(reportsRu.detail.raidAssault.lootPending)).toBeInTheDocument();
+  });
+
+  it('renders a raid report (attacker side) once the return leg has landed, with lootDelivered and lootLost', async () => {
+    const payload = raidAssaultBattlePayload({
+      lootDelivered: { scrap: 2000, fuel: 535.7, electronics: 0, food: 1335.7 },
+      lootLost: { scrap: 335.7, fuel: 0, electronics: 0, food: 0 },
+    });
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-raid',
+            type: 'raid',
+            read: false,
+            payload: payload as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      { 'GET /api/reports/rep-raid': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.raid));
+    await screen.findByText(reportsRu.detail.raidAssault.titleRaid);
+
+    expect(screen.getByText(reportsRu.detail.raidAssault.lootDeliveredTitle)).toBeInTheDocument();
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain((2000).toLocaleString('ru-RU'));
+    expect(detail.textContent).toContain(Math.floor(335.7).toLocaleString('ru-RU'));
+    // No siege ran (raid): the plain wall-level line, not a wall-change line.
+    expect(detail.textContent).toContain('Уровень стены цели: 0');
+  });
+
+  it('renders a raid report whose target vanished before arrival', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-raid-gone',
+            type: 'raid',
+            read: false,
+            payload: raidAssaultTargetNotFoundPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-raid-gone': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.raid));
+    expect(
+      await screen.findByText(reportsRu.detail.raidAssault.targetNotFound),
+    ).toBeInTheDocument();
+  });
+
+  it("renders a defense report: attacker army, home garrison, and a named stationed contingent's losses", async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-defense',
+            type: 'defense',
+            read: false,
+            payload: defensePayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      { 'GET /api/reports/rep-defense': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.defense));
+    await screen.findByText(reportsRu.detail.defense.title);
+
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain('Громила ×50'); // attacker's army
+    expect(detail.textContent).toContain('Поджигатель ×15'); // home survivors
+    expect(detail.textContent).toContain('Поджигатель ×5'); // home losses
+    // The stationed contingent's owner, resolved via the public map data (same convention as
+    // `scoutDetected`) — `set-npc`'s owner in `MAP_VIEW` is "Странник".
+    expect(detail.textContent).toContain('Странник');
+    expect(screen.getByText(reportsRu.detail.defense.defenderPrevailed)).toBeInTheDocument();
+  });
+
+  it('renders a supportLoss report naming the host settlement', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-suploss',
+            type: 'supportLoss',
+            read: false,
+            payload: supportLossPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-suploss': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.supportLoss));
+    await screen.findByText(reportsRu.detail.supportLoss.title);
+    expect(screen.getByText(/Форпост/)).toBeInTheDocument();
+    expect(screen.getByText('Поджигатель ×3')).toBeInTheDocument();
+  });
+
+  it('renders an oasisRaid report: army, garrison met, and Food taken', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-oasis',
+            type: 'oasisRaid',
+            read: false,
+            payload: oasisRaidBattlePayload({
+              lootDelivered: { scrap: 0, fuel: 0, electronics: 0, food: 850 },
+              lootLost: { scrap: 0, fuel: 0, electronics: 0, food: 50 },
+            }) as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      { 'GET /api/reports/rep-oasis': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.oasisRaid));
+    await screen.findByText(reportsRu.detail.oasisRaid.title);
+
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain('Одичавший пёс ×15');
+    expect(detail.textContent).toContain((900).toLocaleString('ru-RU')); // foodTaken
+    expect(detail.textContent).toContain((850).toLocaleString('ru-RU')); // delivered
+    expect(detail.textContent).toContain((50).toLocaleString('ru-RU')); // lost
+  });
+
+  it('renders an oasisRaid report whose oasis vanished before arrival', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-oasis-gone',
+            type: 'oasisRaid',
+            read: false,
+            payload: oasisRaidTargetNotFoundPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-oasis-gone': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.oasisRaid));
+    expect(await screen.findByText(reportsRu.detail.oasisRaid.targetNotFound)).toBeInTheDocument();
+  });
+
+  it('renders a buildingDestroyed report with wall/target level before-after and the storage clamp', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-bd',
+            type: 'buildingDestroyed',
+            read: false,
+            payload: buildingDestroyedPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      { 'GET /api/reports/rep-bd': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.buildingDestroyed));
+    await screen.findByText(reportsRu.detail.buildingDestroyed.title);
+
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain('Стена: ур. 10 → ур. 7');
+    expect(detail.textContent).toContain('Склад: ур. 5 → ур. 4');
+    expect(detail.textContent).toContain((120).toLocaleString('ru-RU'));
+  });
+
+  it('renders a buildingDestroyed report with an untouched storage cap as "no storage loss", not a zero', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-bd-2',
+            type: 'buildingDestroyed',
+            read: false,
+            payload: buildingDestroyedPayload({
+              siegeTarget: 'barracks',
+              storageClamped: { scrap: 0, fuel: 0, electronics: 0, food: 0 },
+            }) as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-bd-2': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.buildingDestroyed));
+    expect(
+      await screen.findByText(reportsRu.detail.buildingDestroyed.noStorageLoss),
+    ).toBeInTheDocument();
+  });
+
+  it('renders a starvation report for the settlement owner, with the stationed contingent named', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-starve-owner',
+            type: 'starvation',
+            read: false,
+            payload: starvationOwnerPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    const { container } = renderReportsScreen(
+      {
+        'GET /api/reports/rep-starve-owner': () => jsonResponse({ ...reportFixture(), read: true }),
+      },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.starvation));
+    await screen.findByText(reportsRu.detail.starvation.title);
+
+    const detail = container.querySelector('.report-detail') as HTMLElement;
+    expect(detail.textContent).toContain('Дозорный ×1');
+    expect(detail.textContent).toContain('Странник');
+    expect(detail.textContent).toContain('Поджигатель ×2');
+  });
+
+  it('renders a starvation report for a supporter, naming the host settlement', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-starve-sup',
+            type: 'starvation',
+            read: false,
+            payload: starvationSupporterPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-starve-sup': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.starvation));
+    await screen.findByText(reportsRu.detail.starvation.title);
+    expect(screen.getByText(/Форпост/)).toBeInTheDocument();
+    expect(screen.getByText('Поджигатель ×4')).toBeInTheDocument();
+  });
+
+  it('renders a settle report on success, naming the new settlement', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-settle-ok',
+            type: 'settle',
+            read: false,
+            payload: settleFoundedPayload() as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      { 'GET /api/reports/rep-settle-ok': () => jsonResponse({ ...reportFixture(), read: true }) },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.settle));
+    expect(await screen.findByText(/Форт-Юг/)).toBeInTheDocument();
+  });
+
+  it('renders each settle failure reason with its own distinct explanation', async () => {
+    const reasons: SettleFailureReason[] = [
+      'tileOccupied',
+      'tileNotSettleable',
+      'settlementLimitReached',
+    ];
+    for (const reason of reasons) {
+      const page = (): ReportsPageView =>
+        emptyPage({
+          reports: [
+            reportFixture({
+              id: `rep-settle-${reason}`,
+              type: 'settle',
+              read: false,
+              payload: settleFailedPayload(reason) as unknown as Record<string, unknown>,
+            }),
+          ],
+          unreadCount: 1,
+        });
+
+      const { unmount } = renderReportsScreen(
+        {
+          [`GET /api/reports/rep-settle-${reason}`]: () =>
+            jsonResponse({ ...reportFixture(), read: true }),
+        },
+        page,
+      );
+
+      fireEvent.click(await screen.findByText(reportsRu.list.settle));
+      expect(await screen.findByText(reportsRu.detail.settle.reason[reason])).toBeInTheDocument();
+      // Each reason's text is genuinely distinct from the other two.
+      for (const other of reasons.filter((r) => r !== reason)) {
+        expect(screen.queryByText(reportsRu.detail.settle.reason[other])).not.toBeInTheDocument();
+      }
+      unmount();
+    }
+  });
+
+  it('renders a trade report with only the delivery half present (merchants still in transit)', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-trade-half1',
+            type: 'trade',
+            read: false,
+            payload: tradePayload({
+              resourcesDelivered: { scrap: 400, fuel: 0, electronics: 0, food: 0 },
+              resourcesLost: { scrap: 0, fuel: 0, electronics: 0, food: 0 },
+              merchantsFreed: false,
+            }) as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      {
+        'GET /api/reports/rep-trade-half1': () => jsonResponse({ ...reportFixture(), read: true }),
+      },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.trade));
+    await screen.findByText(reportsRu.detail.trade.title);
+    expect(screen.getByText((400).toLocaleString('ru-RU'), { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(reportsRu.detail.trade.noLost)).toBeInTheDocument();
+    expect(screen.getByText(reportsRu.detail.trade.merchantsPending)).toBeInTheDocument();
+  });
+
+  it('renders a trade report with only the merchants-freed half present (delivery not landed yet)', async () => {
+    const page = (): ReportsPageView =>
+      emptyPage({
+        reports: [
+          reportFixture({
+            id: 'rep-trade-half2',
+            type: 'trade',
+            read: false,
+            payload: tradePayload({ merchantsFreed: true }) as unknown as Record<string, unknown>,
+          }),
+        ],
+        unreadCount: 1,
+      });
+
+    renderReportsScreen(
+      {
+        'GET /api/reports/rep-trade-half2': () => jsonResponse({ ...reportFixture(), read: true }),
+      },
+      page,
+    );
+
+    fireEvent.click(await screen.findByText(reportsRu.list.trade));
+    await screen.findByText(reportsRu.detail.trade.title);
+    expect(screen.getByText(reportsRu.detail.trade.pendingDelivery)).toBeInTheDocument();
+    expect(screen.getByText(reportsRu.detail.trade.merchantsFreed)).toBeInTheDocument();
+    // No fabricated resource numbers for the half that hasn't happened yet.
+    expect(screen.queryByText(reportsRu.detail.trade.deliveredTitle)).not.toBeInTheDocument();
+  });
+});
+
+describe('ReportDetail — unrecognised report type', () => {
+  it('degrades to just the back button rather than crashing, for a type this client build does not know', () => {
+    const report: ReportView = {
+      id: 'rep-unknown',
+      type: 'aFutureReportType' as ReportView['type'],
+      read: true,
+      createdAt: 1_000,
+      payload: { anything: 'goes' },
+      serverTime: 2_000,
+    };
+
+    render(<ReportDetail report={report} onClose={vi.fn()} />);
+
+    expect(screen.getByText(reportsRu.backToList)).toBeInTheDocument();
+    expect(document.querySelector('.report-detail__body')).not.toBeInTheDocument();
   });
 });
 

@@ -57,3 +57,9 @@ export const GameEventSchema = SchemaFactory.createForClass(GameEvent);
 GameEventSchema.index({ status: 1, dueAt: 1 });
 // The stuck-event sweep: "find events leased for too long".
 GameEventSchema.index({ status: 1, processingStartedAt: 1 });
+// `EventPruneHandler`'s own housekeeping sweep: "find finished events past their retention
+// window". `updatedAt` (not `dueAt`) because it's the timestamp of the terminal `done`/
+// `failed` write itself, not of whenever the event was originally due — the two can differ
+// arbitrarily under retry backoff, and retention is about "how long ago did this finish",
+// not "how long ago was this scheduled for".
+GameEventSchema.index({ status: 1, updatedAt: 1 });

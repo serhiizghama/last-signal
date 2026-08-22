@@ -12,6 +12,7 @@ import { Account } from '../schemas/account.schema';
 import type { AccountDocument } from '../schemas/account.schema';
 import { Session } from '../schemas/session.schema';
 import type { SessionDocument } from '../schemas/session.schema';
+import { MONGO_REPL_SET_PORT } from '../test/mongo-repl-set-ports';
 
 // Registration & faction choice (§13 of the M1 design record) against a real MongoDB
 // replica set — same boot pattern as `health.integration.spec.ts`.
@@ -22,7 +23,10 @@ describe('Accounts (integration)', () => {
   let sessionModel: Model<SessionDocument>;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1 },
+      instanceOpts: [{ port: MONGO_REPL_SET_PORT.accounts }],
+    });
     process.env['MONGODB_URI'] = replSet.getUri('last-signal-accounts-test');
     // This suite doesn't exercise NPC seeding — disabling it keeps boot fast and keeps the
     // `accounts` collection limited to the accounts this file itself creates.
@@ -45,6 +49,12 @@ describe('Accounts (integration)', () => {
 
     accountModel = moduleRef.get(getModelToken(Account.name));
     sessionModel = moduleRef.get(getModelToken(Session.name));
+
+    // `Account.name`'s unique index (`errors.account.nameTaken` below depends on it being
+    // enforced) is built by Mongoose in the background and may not be ready the instant
+    // `app.init()` returns — see `world.integration.spec.ts`'s beforeAll for the full
+    // explanation.
+    await Promise.all([accountModel.syncIndexes(), sessionModel.syncIndexes()]);
   }, 60_000);
 
   afterAll(async () => {

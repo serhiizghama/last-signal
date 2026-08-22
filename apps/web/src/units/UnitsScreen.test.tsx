@@ -104,6 +104,8 @@ function settlementFixture(overrides: Partial<SettlementStateView> = {}): Settle
     stationedTroops: [],
     trainingQueue: [],
     influence: 0,
+    merchantsTotal: 0,
+    merchantsBusy: 0,
     serverTime: 0,
     ...overrides,
   };
@@ -133,6 +135,11 @@ function stubFetch(
       return Promise.resolve(
         jsonResponse({ reports: [], nextCursor: null, unreadCount: 0, serverTime: 0 }),
       );
+    }
+    // `IncomingPanel` (M3e.4), briefly reached on the Base screen `renderUnits` always lands on
+    // before switching to Units — none of this file's tests exercise it, kept stable/empty.
+    if (method === 'GET' && url === '/api/movements/incoming') {
+      return Promise.resolve(jsonResponse({ movements: [], serverTime: 0 }));
     }
     return Promise.reject(new Error(`Unhandled request: ${key}`));
   });
@@ -448,7 +455,11 @@ describe('UnitsScreen — army overview (§3)', () => {
   it('renders all three groups with per-group Food costs derived from game-core, including a non-empty stationed contingent', async () => {
     const stationed: SettlementStationedContingentView = {
       ownerAccountId: 'acc-ally',
+      ownerName: 'Союзник',
       fromSettlementId: 'set-ally',
+      fromSettlementName: 'Форт Союзника',
+      fromSettlementX: 7,
+      fromSettlementY: 8,
       troops: [{ unitType: 'exoTrooper', count: 3 }],
     };
     const settlement = settlementFixture({
@@ -493,12 +504,18 @@ describe('UnitsScreen — army overview (§3)', () => {
     ).toBeInTheDocument();
 
     expect(within(stationedGroup as HTMLElement).getByText('Экзо-боец')).toBeInTheDocument();
+    // The M3e.2 debt, closed: the owner and origin's resolved NAMES render, never the raw
+    // `ownerAccountId`/`fromSettlementId` — those ids still ride the wire (see the fixture
+    // above and the evict test below, which asserts they're what the API call actually uses)
+    // but must never appear in the rendered text itself.
     expect(
-      within(stationedGroup as HTMLElement).getByText('Владелец: acc-ally'),
+      within(stationedGroup as HTMLElement).getByText('Владелец: Союзник'),
     ).toBeInTheDocument();
     expect(
-      within(stationedGroup as HTMLElement).getByText('Прибыли из: set-ally'),
+      within(stationedGroup as HTMLElement).getByText('Прибыли из: «Форт Союзника» (7:8)'),
     ).toBeInTheDocument();
+    expect(within(stationedGroup as HTMLElement).queryByText(/acc-ally/)).not.toBeInTheDocument();
+    expect(within(stationedGroup as HTMLElement).queryByText(/set-ally/)).not.toBeInTheDocument();
     // The group's own aggregate total, not the single contingent's identical-looking per-row
     // Food line above it (both read "Еда: 3/ч" here, since there is only one contingent) —
     // scoped to the `--total` modifier so the two are never ambiguous even when they agree.
@@ -510,5 +527,71 @@ describe('UnitsScreen — army overview (§3)', () => {
         `Итог по еде поселения: ${settlement.netFoodPerHour.toLocaleString('ru-RU')}/ч`,
       ),
     ).toBeInTheDocument();
+  });
+
+  // §3/§8: the host's own eviction lever, surfaced right where the contingent's Food cost is
+  // visible. Asserts both halves of the DoD: the exact request body (keyed by the raw ids,
+  // never the names) and that the contingent actually disappears once the invalidated
+  // `settlements/mine` query resolves — not merely that the button is clickable.
+  it('evict posts {hostSettlementId, ownerAccountId, fromSettlementId} to the evict endpoint, and the contingent disappears from the overview once it resolves', async () => {
+    const stationed: SettlementStationedContingentView = {
+      ownerAccountId: 'acc-ally',
+      ownerName: 'Союзник',
+      fromSettlementId: 'set-ally',
+      fromSettlementName: 'Форт Союзника',
+      fromSettlementX: 7,
+      fromSettlementY: 8,
+      troops: [{ unitType: 'exoTrooper', count: 3 }],
+    };
+    const settlement = settlementFixture({ stationedTroops: [stationed] });
+    const afterEvict: SettlementStateView = { ...settlement, stationedTroops: [] };
+
+    let mineCallCount = 0;
+    const { fetchMock } = await renderUnits(settlement, {
+      'GET /api/settlements/mine': () => {
+        mineCallCount += 1;
+        return jsonResponse([mineCallCount === 1 ? settlement : afterEvict]);
+      },
+      'POST /api/movements/evict': () =>
+        jsonResponse({
+          id: 'move-evict',
+          type: 'support',
+          fromSettlementId: 'set-ally',
+          toSettlementId: settlement.id,
+          target: { x: settlement.x, y: settlement.y },
+          units: stationed.troops,
+          survivors: stationed.troops,
+          departAt: 0,
+          arriveAt: 0,
+          returnAt: 60_000,
+          status: 'returning',
+          serverTime: 0,
+        }),
+    });
+
+    expect(screen.getByText('Экзо-боец')).toBeInTheDocument();
+    expect(mineCallCount).toBe(1);
+
+    fireEvent.click(screen.getByText('Выселить'));
+    await flushLoad();
+
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        url === '/api/movements/evict' && (init as RequestInit | undefined)?.method === 'POST',
+    );
+    expect(call).toBeDefined();
+    expect(parseBody(call?.[1] as RequestInit)).toEqual({
+      hostSettlementId: settlement.id,
+      ownerAccountId: 'acc-ally',
+      fromSettlementId: 'set-ally',
+    });
+
+    expect(mineCallCount).toBeGreaterThanOrEqual(2);
+    expect(document.querySelector('.army-overview__contingent')).toBeNull();
+    const stationedGroup = document.querySelector('[data-group="stationed"]');
+    if (!stationedGroup) {
+      throw new Error('No stationed group rendered');
+    }
+    expect(within(stationedGroup as HTMLElement).getByText('Юнитов нет')).toBeInTheDocument();
   });
 });

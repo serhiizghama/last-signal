@@ -16,44 +16,18 @@ and is replaced by the condensed summary below. Detail is never deleted, only re
 
 ## Current position
 
-**M0 — Scaffold**, **M1 — Economy core** and **M2 — Map & movement** are ✅ **COMPLETE,
-reviewed and committed** (`d794a3e`, `78b0ffd`, `b947f7f`, `a9f246e`), including the post-M1
-debt sweep. Condensed summaries below; full step-by-step logs with verification evidence:
-`docs/archive/PROGRESS_M0_M1.md` and `docs/archive/PROGRESS_M2.md`.
+**M0 — Scaffold**, **M1 — Economy core** and **M2 — Map & movement** are ✅ **COMPLETE, reviewed and
+committed** (`d794a3e`, `78b0ffd`, `b947f7f`, `a9f246e`). **M3 — Combat, expansion & trade** is
+✅ **COMPLETE and verified, but UNCOMMITTED** — awaiting the owner's personal review (they review on
+Opus). Its full milestone summary is at the end of this file; per-step detail for M3a–M3e sits between
+here and there and moves to `docs/archive/` once M3 is reviewed and committed.
 
-Verified baseline on the committed M2 tree, re-run from a `pnpm clean` tree at the start of
-M3: **522 tests** (game-core 280, server 130, web 112), lint / typecheck / build clean.
+Gate at the end of M3: **1074 tests** (game-core 519, server 357, web 198), lint / typecheck / test /
+build clean from a `pnpm clean` tree, prettier clean. §20's M3e acceptance criterion — a two-account
+fight end to end in real Chrome — was **executed live**, not inferred from unit tests.
 
-**M3 design session — ✅ done (2026-08-17):** `docs/M3_DESIGN_DECISIONS.md` exists, status
-RESOLVED (binding for M3, beats the plan on conflict).
-
-**Now: M3 — Combat, expansion & trade.** Sub-milestones **M3a** → **M3b** → **M3c** →
-**M3d** → **M3e**, per the decomposition in the record's §20, opened by **M3.0** (the ten
-plan edits listed in that record's §21, applied before the first line of M3 code — the way
-M2.0 applied M2's §15).
-
-**M3.0** ✅ and **M3a** ✅ (M3a.1–M3a.7) are complete, verified and **committed (`6dc6d54`)**;
-all five M3a acceptance criteria were met against the real HTTP API, real Docker Mongo and the
-real scheduler. Gate at commit: **606 tests** (game-core 327, server 166, web 113), lint /
-typecheck / build clean from a `pnpm clean` tree.
-
-**M3b** ✅ (M3b.0–M3b.3) is complete and verified — the battle engine, the deterministic roll,
-loot behind the Hidden Cache and the siege pass, all pure `game-core`, all five §20 acceptance
-criteria met. **The M3b tree is uncommitted and ready for the owner's review.** Gate:
-**737 tests** (game-core 458, server 166, web 113), lint / typecheck / build clean from a
-`pnpm clean` tree, with no warnings anywhere in the output.
-
-**Next: M3c — attack, support & oases (server).**
-
-**All four open owner decisions are closed (2026-08-17)** and recorded verbatim in the design
-record's new **§24**, which amends §4 and §5:
-
-| # | Question | Decision |
-|---|---|---|
-| A | siege starves before cheap infantry (M3a.3) | **Siege dies last, alongside Settlers** — a dies-last rank in `starvationOrder` |
-| B | troops that starve in transit are resurrected on return (M3a's live run) | **`awayTroops` are exempt from starvation** — they still *pay* upkeep, they just cannot die. Owner accepted the flagged cost: a marching army is immortal to the tick, so home troops and guests die instead |
-| C | §5's contingent-loss rule is self-contradictory (found while briefing M3b) | **Uniform loss fraction — Travian's actual rule.** The defPts-weighted casualty budget reading is superseded |
-| D | §1's faction-identity claims are false against §1's own numbers (M3a.1) | **Defer every retune to M4's `tools/sim`.** Nothing is hand-tuned before then; §0 stays the fixed contract |
+**Next: M4** — the NPC brain (`tools/sim`, the Marauder, balance retuning). Do not start it before the
+owner has reviewed and committed M3.
 
 ### Known debt carried out of M2 (none of it blocking)
 
@@ -141,6 +115,10 @@ subagent is not a dead one). Additional ones worth keeping:
 - **An impossible HTTP status is evidence about the harness, not the app** (M3c.x). A 401 from a
   route with no guard on it cannot come from application code. Dump the whole response — body and
   headers — before calling anything "a flaky machine".
+- **Verify a test-infrastructure fix as hard as a production one** (M3e.x2). A shared-mongod change
+  measured 15/15 clean for its author and 4/8 failing for me; only re-running under different machine
+  load exposed it. Removing a race by centralising a resource can trade a startup collision for a
+  runtime bottleneck — prefer the narrow fix that leaves the topology alone.
 
 
 ---
@@ -2209,3 +2187,399 @@ new form, keeping 25 existing scout tests unperturbed.
 340, web **151** — up from 126), gate exit 0, prettier clean. Prettier was again reported with
 paraphrased output ("Prettier: All files formatted correctly" is not what it prints), so I ran the
 exact command myself: `All matched files use Prettier code style!`, exit 0.
+
+### M3e.4 — the incoming panel, recall/evict, and the stationed-contingent naming debt ✅ (2026-08-21)
+
+§17's incoming panel plus §8's two commands, and the one remaining server widening of M3.
+
+**The panel renders exactly what the server sent, and never fills a gap.** M3c.8 made
+`GET /api/movements/incoming` *omit* every field above the target settlement's Radio Tower tier; the
+panel degrades to match — an `existence` row shows arrival time and origin tile but no type and no
+counts, `kind` adds type and a total, only `full` shows composition and siege target. Crucially it
+invents no placeholder that would imply knowledge the defender does not have: a "?" where a count
+belongs reads as a count. §12's point is that the tower buys *detail*, not the *existence* of the
+warning, so the `existence` row is still unmistakably a warning. Three dedicated tests, one per tier.
+
+Countdowns run off the payload's `serverTime`, and the refetch is **boundary-tested** (the standing
+M1c lesson). Realtime refresh reuses the existing shared socket and M3e.1's `notification` event
+filtered to `incomingAttack` — no second socket client.
+
+**One shape mismatch handled well:** `IncomingMovementsView` carries `serverTime` once at the top,
+but `useRefetchOnExpiry` reads the query cache directly as a `T[]`, bypassing `select`. The delivery
+folded `serverTime` onto each row in the `queryFn` — matching `MovementView`'s own per-item
+convention — rather than widening a shared hook's contract for one caller. Right call.
+
+**The M3e.2 debt is closed.** `SettlementStationedContingentView` now carries the owner's name and the
+origin settlement's name and coordinates, resolved by two batched queries joined in memory following
+`MapService.getMapView`'s pattern. `buildSettlementStateView` stays a pure, DB-free reshape — the
+resolution happens in the service and is passed in. Wired into all five call sites that build the
+view, so the client never sees a resolved copy from one command and an unresolved one from another.
+
+**Recall had no surface, and the first attempt at one had a defect worth the server code to avoid.**
+The diagnosis was correct: `awayTroops` is a flat count list with no destination, a landed `support`
+movement goes straight to `done` with no return leg, and the settlement view is ownership-checked
+against the *host* — so an owner genuinely cannot see their own stationed troops anywhere. The first
+implementation derived the recall list from the caller's own `done` support movements, which works
+until the contingent is recalled: the movement document lives forever, so the row would reappear
+permanently and return `contingentNotFound` when clicked. The delivery documented that honestly rather
+than hiding it, which is how it got caught cheaply.
+
+Closed properly with `GET /api/movements/stationed` — owner-scoped, read-only, returning the caller's
+contingents across every host with host/origin names batch-resolved. A contingent that no longer
+exists is simply absent from the response, so the phantom row disappears **by construction** rather
+than by a client-side filter that has to guess. The ownership asymmetry is documented at the view:
+this endpoint is scoped to the contingent's *owner*, `SettlementStateView.stationedTroops` to the
+*host* — the same troops seen by two different people, which is exactly why §8 gives each their own
+command. Evict sits on each contingent row in the army overview, where the host sees it eating their
+Food (§3's named mitigation).
+
+**Verification (orchestrator-run, from a `pnpm clean` tree).** **1030 tests** (game-core 519, server
+**344**, web **167**), gate exit 0, prettier clean (run by me). A stale comment on
+`SettlementStateView.stationedTroops` ("`[]` for every settlement today", false since M3c.6) was
+spotted by the delivery and fixed in passing.
+
+**Process finding, worth keeping.** Three deliveries in a row reported prettier output it does not
+emit ("Prettier: All files formatted correctly"). This delivery ran the check redirected to a file and
+read the raw bytes, proving the cause: **the Bash tool surfaces a summarised result to the agent, not
+the literal stdout.** Not dishonesty — the agents were reporting what they were shown. The remedy,
+now in briefs: redirect to a file and read it back whenever exact output matters.
+
+### M3e.x2 — the MongoMemoryReplSet port race (test infrastructure) ✅ (2026-08-22)
+
+Not a milestone step. A second flake hunt, and — recorded because the lesson is the useful part — **an
+orchestrator misjudgement that had to be reverted.**
+
+**The defect.** The `apps/server` suite failed ~1 run in 6 with
+`StdoutInstanceError: Port "58878" already in use`, the victim file random and its whole spec reported
+as *skipped* (its `beforeAll` threw). Cause: fifteen spec files each call `MongoMemoryReplSet.create()`
+in parallel worker processes, and `mongodb-memory-server` picks a random free port then binds it a
+moment later — a time-of-check/time-of-use race, the same *class* as M3c.x's supertest collision, one
+layer down. Two separate deliveries had written this off as "resource contention" without a mechanism.
+
+**The wrong fix, and the measurement that caught it.** I commissioned a single shared replica set via
+Vitest `globalSetup` — safe on paper, since every spec already uses its own database name, and it
+replaces fifteen mongod startups with one. The delivery implemented it correctly and measured 15
+consecutive clean runs. My own verification then failed **4 of 8** runs (zero port errors, so the race
+really was gone; varying failure counts and whole files skipping). Routing fifteen files' transactions,
+change streams and connection pools through one single-node primary removes a startup race by creating
+a runtime bottleneck — load-sensitive in a way per-file instances are not, which is why the delivery's
+runs were clean and mine were not. **Reverted.**
+
+**The narrow fix that shipped instead:** deterministic distinct ports, one per spec, from a shared
+constants module (`apps/server/src/test/mongo-repl-set-ports.ts`, band 41000–41014), passed as
+`instanceOpts: [{ port }]`. The collision was between our own fifteen instances drawing random ports
+simultaneously, so fixed ports remove it by construction while keeping the per-file isolation that
+turned out to be load-bearing. Two things survived the revert untouched because they are independently
+correct: every spec's `app.listen(0, '127.0.0.1')` (M3c.x), and the `syncIndexes()` calls the shared
+attempt introduced — those closed a genuine latent bug (Mongoose builds indexes in the background and
+`app.init()` does not wait, so unique-index assertions could run before the index existed).
+
+**Evidence:** 25 consecutive clean server-suite runs — the delivery's 15 plus my own 10 — at system
+load 5.3–8.8, zero `already in use`, zero primary-election timeouts. Duration is unchanged (~25 s
+average), as expected: fixed vs random ports changes no startup cost, it only removes the collision.
+
+**Residual risk, stated rather than glossed.** The delivery hit a *hang* (a replset's
+`WaitForPrimaryTimeoutError`, worker needing SIGKILL) on one attempt while this machine was at load
+average 29.6. Fifteen concurrent mongod instances can still fail badly under genuinely heavy
+system-wide load; that trigger is rarer and different from the self-inflicted one we fixed, and it did
+not recur across 25 runs at normal load. Recorded honestly rather than letting a clean window speak for
+itself.
+
+**Lessons (added to the standing list).**
+- *A test-infrastructure fix needs the same "verify it yourself" discipline as production code.* The
+  delivery's 15/15 was real and my 4/8 was real; only re-running on a differently-loaded machine
+  exposed the difference.
+- *Removing a race by centralising can create a bottleneck.* Sharing one primary across fifteen
+  concurrent suites trades a startup collision for runtime contention. Prefer the narrow fix that
+  removes the collision without changing the resource topology.
+
+### M3e.x3 — the notification index that never existed (production defect) ✅ (2026-08-22)
+
+Found incidentally during M3e.x2's test work, and worth its own entry because it was live in every
+environment.
+
+**The defect.** `notification.schema.ts` declared
+`index({ createdAt: 1 }, { partialFilterExpression: { deliveredAt: { $exists: false } } })`.
+MongoDB rejects that outright — partial filter expressions permit `$exists: true` but not
+`$exists: false`. Verified by me against a real MongoDB 7:
+
+```
+REJECTED: CannotCreateIndex :: Expression not supported in partial index: $not
+```
+
+So the index **had never been created anywhere**: Mongoose's background `autoIndex` logs the failure
+and swallows it. `NotificationDispatchHandler`'s drain query — undelivered rows, oldest first, run on
+every dispatch tick — has been an unindexed collection scan since M3e.1 shipped, on dev and on the
+target 1-core/2 GB VPS alike. It surfaced only because M3e.x2 made a spec `await` the index build,
+turning a silent failure into a loud one.
+
+**The fix.** `deliveredAt` gains an explicit `default: null` (the convention
+`Settlement.lastStarvationTickAt` and `Movement.returnAt` already use), and the index becomes
+`{ createdAt: 1 }` partial on `{ deliveredAt: null }` — equality, which partial indexes do support.
+Every reader and writer moved off the `$exists` sentinel. `{ deliveredAt: null }` matches an explicit
+null **and** a missing field, so rows written before this change still drain correctly.
+
+**Verified end to end against a real MongoDB, not just by the suite:** the index builds and appears in
+`getIndexes()`; `{deliveredAt: null}` matches both an explicit-null row and a legacy row with no such
+field (2 of 3 seeded); and the drain query's winning plan is now **IXSCAN**, not COLLSCAN.
+
+**The suite can now catch this class of bug.** The notifications spec no longer excludes
+`notificationModel` from `syncIndexes()`, and a test reads the index back off the collection and
+asserts its key and partial filter. A silent `autoIndex` failure must never pass as green again.
+
+**Verification (orchestrator-run):** server suite 345/345 on three consecutive runs (one new test).
+Full-gate confirmation follows once the concurrent `apps/web` step lands.
+
+**Lesson.** A schema-declared index is not an index until something has actually built it. Mongoose's
+`autoIndex` failing is a log line, not an error — if an index matters for performance or correctness,
+a test must assert it exists.
+
+### M3e.5 — report bodies for the eight new kinds ✅ (2026-08-22)
+
+M2c.3 shipped the Reports tab with three kinds; M3 added eight more, all written by real handlers and
+none of them rendered. Now all twelve render, in Russian, from structured payloads — M1 §15's rule
+("the server ships ids and numbers, the client renders prose") held end to end.
+
+**Payload shapes were read off the real server writers, not §15's summary table** — which matters,
+because several kinds have two shapes the table does not distinguish: `raid`/`assault` have a
+battle-happened variant and a target-not-found turn-around; `oasisRaid` likewise; `settle` has founded
+vs failed-with-a-reason; and `starvation` has separate owner and supporter shapes. Each pair is
+discriminated exactly as the writer produces it (`'fromSettlementId' in payload` for starvation's two
+variants, for instance), not by heuristics.
+
+**The two-stage loot case is handled properly.** A raid's `lootDelivered`/`lootLost` only appear once
+the army is home, so a report opened between arrival and return must render without them — and
+crucially must not show a zero that reads as "nothing was delivered". Its own test covers it. The same
+shape of problem applies to `trade`, whose single report is written by two independent writers: either
+half may be present alone, and the body renders whichever exists.
+
+**Counterparty names come from the already-cached map view**, generalising the trick
+`ScoutDetectedReportBody` established in M2 — the map is public information anyway, so no new endpoint
+was needed for defender contingent owners, starvation's guest contingents, or a `supportLoss`'s host.
+
+**Two small judgment calls worth keeping:** `RaidAssaultReportBody` takes the report's `type` as a
+prop rather than reading `payload.kind`, because `kind` exists only on the battle variant while the
+turn-around variant still needs a correct title; and dynamic i18n key construction was avoided
+throughout in favour of literal lookup records, because this project types `t()` against the actual RU
+resource shape and a templated key fails that compile-time check — the convention `ReportsList` already
+used.
+
+**Verification (orchestrator-run, from a `pnpm clean` tree).** **1047 tests** (game-core 519, server
+345, web **183** — up from 167), gate exit 0, prettier clean (run by me). This gate also confirms the
+M3e.x3 notification-index fix, which landed in parallel on `apps/server` — the two steps were
+dispatched simultaneously against strictly disjoint trees and neither touched the other's files.
+
+### M3e.6 — the Market tab and the settle flow ✅ (2026-08-22)
+
+The last implementation step of M3. §14's player-facing surface and §13's founding action.
+
+**Market tab.** Offer board (own offers marked, accept only on others'), create-offer form, exchange
+form, merchant availability from `merchantsTotal - merchantsBusy`. The **ratio guard calls
+`isOfferRatioLegal` verbatim** and mirrors the server's own validation order, so an illegal offer is
+refused before submission with the server's own key rather than a client-invented paraphrase. The
+**exchange form shows the spread loss before confirming** via `exchangeOutput` — §14's anti-abuse
+argument is that every conversion loses value, and the player should be able to see they are paying
+for the convenience. Owner decisions **E** and **F** are surfaced where they bite: "posting ties up no
+merchants until accepted" on the create form, "expiry refunds in full, clamped, overflow lost" on your
+own open-offer rows.
+
+**Settle flow.** `InfluencePanel` becomes an action, gated on Influence *and* 3 Settlers at home, with
+a distinct reason for each of the three blocking cases rather than a silently-disabled button. Legal
+tiles are marked on the map by calling `isSettleable` — the same function the server checks twice —
+and the confirm sends exactly `settle.settlersRequired` Settlers. A comment records that §13 re-checks
+at arrival, so the UI must not imply a send-time pass guarantees a settlement.
+
+**Two gaps the delivery flagged rather than papering over — one of them mine.**
+
+1. **There was no `GET` endpoint for in-progress exchanges.** My M3d.4 brief justified storing an
+   exchange as a queryable *document* partly because "M3e's Market tab needs to query an in-progress
+   exchange for its countdown", and the schema's own comment promises that reader — but I never
+   commissioned it. The first pass held the exchange in component state, so a pending conversion
+   vanished on reload. Closed with `GET /api/market/exchanges` (caller's own pending rows, served by
+   the `{accountId, status}` index the schema already carried), and the client rewired onto it; the
+   countdown now resolves by the row simply leaving the list, no extra status plumbing.
+2. **The Influence progress text could contradict its own button.** `SettlementStateView.influence` is
+   *one settlement's* `calcInfluence`, while the founding gate is account-wide. The delivery caught
+   this for the gate; the display still used the per-settlement figure, so from M3d.1 onward a player
+   could see "45 of 90" beside an enabled Found button. Both now read the account-wide number, and the
+   server field carries a warning comment — it has already misled once.
+
+**Two `BaseScreen` tests moved, for a good reason, reported rather than quietly fixed.** They drove
+the displayed Influence by overriding `settlement.influence` on the fixture, disconnected from its
+`buildings` — which only ever matched the screen because the old code read that same disconnected
+field back. Now that the panel derives the number from real buildings via `calcInfluence`, the fake
+fixture value no longer agrees. Rewritten to drive off real building arrays with the expected value
+computed by `calcInfluence` itself. The old tests were passing on a coincidence that was itself part
+of the bug.
+
+**Verification (orchestrator-run, from a `pnpm clean` tree).** **1066 tests** (game-core 519, server
+**349**, web **198**), gate exit 0, prettier clean (run by me). Server suite 349/349 on three runs.
+
+### M3 acceptance run — §20's M3e criterion, executed live ✅ (2026-08-22)
+
+§20 states M3's acceptance as an executable scenario, not a test count, so it was executed against the
+real stack: Docker Mongo, the real NestJS server with its scheduler running, the Vite client, real
+websockets, and real Chrome. Two accounts — **Defender** (driven through the UI in the browser) and
+**Raider** (driven through the real HTTP API, since two cookie jars cannot share one browser profile).
+Setup state (buildings, troops, cleared beginner protection, and pulling two arrivals forward) was
+written directly into the **local throwaway Docker dev database**; every game action went through the
+real API and the real handlers.
+
+| §20 clause | Observed |
+|---|---|
+| train from both buildings with live countdowns | Barracks (Громила ×3) and Machine Shop (Байкер ×3) ran **concurrently** — §2's one-order-per-building rule; countdown ticked 03:09 → 03:05 over five seconds |
+| send a raid from the map with a travel preview that matches the actual arrival | preview **12:52**; the created movement's `arriveAt − departAt` = **772 000 ms**, and `travelTimeMs(config, 3, 7)` = **772 000 ms**. Exact |
+| the defender's incoming panel shows it at the right tier for their Radio Tower level | Tower **1** → `kind`: "Рейд · Количество юнитов: 25" with **no** per-unit list, and the API payload carried no `units`/`siegeTarget` keys at all. Upgraded to **5** → `full`: "Громила ×25". Tier change observed live |
+| the battle report appears in both inboxes **without a reload** | unread badge went **2 → 3** on the same page instance (`performance.timeOrigin` unchanged) — the WS push, not a refetch-on-mount |
+| reads in Russian with losses, loot and destruction | "Отчёт обороны · Оборона не устояла · Армия противника: Громила ×5 · Потери: Поджигатель ×1 · Унесено противником: Металлолом 71, Топливо 72, Электроника 77, Еда 77" |
+| an in-app notification fires and the Telegram provider logs the identical payload | every row stamped `provider: ["in-app","telegram"]`; the TG stub logged the exact payload it would send |
+| numbers in the report match a hand-computed §0-style case | recomputed independently from `game-core` with the real world seed and movement id: `atkPts 59.090 147 410 053 76`, `defPts 300`, `x 1`, loss fractions 0.5/0.5, attacker −3 torchers, defender −8 brutes, `attackerPrevailed false` — **identical** to the persisted report |
+
+Two further live confirmations worth recording. **The `incomingAttack` notification is tier-gated on
+the same rule as the endpoint** — the tower-less account's payload was `detailTier: "existence"` with
+no `type`/`unitCount`, the Radio-Tower-1 account's `"kind"` with a count but no unit list. That was the
+specific trap flagged when M3e.1 was briefed (a notification is exactly the side channel that could
+route around M3c.8's tier system), and it holds in the real payload. And **loot was capacity-bound
+exactly as §6 requires**: 5 brutes × carry 60 = 300, and the four resources taken summed to 300.000.
+
+Also exercised in the browser: the Units tab's army overview with its §3 line ("all three groups eat
+this settlement's Food"), the attack form's raid/assault/support picker with **scouts absent from the
+army list** (§1/§9) and the `emptyUnits` reason, and the Market tab — owner decision E stated in the
+create form, the ratio guard ("Допустимое соотношение: от 1:2 до 2:1"), merchant availability
+("Свободно торговцев: 2 из 2"), and the exchange's spread shown before confirming ("Комиссия
+обменника 25%").
+
+**A real defect the live run caught that no unit test could.** The notification dispatcher
+self-reschedules every 2 s unconditionally, whether or not anything needs delivering — measured at
+**~43 000 event documents per day** on a running instance (511 in 17 minutes), none pruned. Over a
+three-week round that is roughly **900 000 rows** in `events` on the plan's 1-core / 2 GB VPS target,
+and it contradicts the "nothing ticks in the background" rule §4 invokes for starvation. Fixed
+separately (see the next entry).
+
+**One cosmetic finding for the owner:** the defence report labels the garrison's surviving troops
+"Вернулось" ("returned"), which reads oddly for defenders who never left — "выжило" or "осталось"
+would be right. Not fixed; it is a wording call.
+
+### M3e.x4 — the notification dispatcher's heartbeat (operational defect) ✅ (2026-08-22)
+
+The defect the live acceptance run surfaced, fixed and re-measured on a running instance.
+
+**Before:** `NotificationDispatchHandler` rescheduled itself every 2 s unconditionally — 511 event
+documents in 17 minutes, ~43 000/day, none pruned, on a 1-core / 2 GB VPS target. **After:** an idle
+instance produced **0** dispatch events over 3 minutes; enqueuing a real notification armed **exactly
+one**, which delivered through both providers. ~43 000/day → ~24/day (the hourly prune).
+
+**Lazy scheduling, mirroring §4's `starvationTick` pattern.** A dispatch is armed when a notification
+is enqueued (never a second if one is already pending) and re-armed after a drain **only if** rows
+remain. The tracking state is a singleton document with a compare-and-swap claim — the same idiom
+`NpcSeederService.claimAndInsert` already uses on `World.npcsSeededAt`. A bare indexed query was
+rejected as a TOCTOU race, and a unique index on `GameEvent{type,status}` as coupling scheduler-engine
+code to one event type's bookkeeping.
+
+**The failure direction is the right one, and it is stated in the code:** a lost CAS abandons an
+already-created event, so the worst case is a redundant tick that finds nothing to do — never a
+notification that sits undelivered because nobody re-armed the dispatcher.
+
+**A gap closed beyond the brief:** a dead-lettered dispatch event never runs its own release code, so
+the singleton would have pointed at it forever — and worse once the new prune deleted that document,
+leaving a dangling pointer. A liveness check now only trusts a non-null pointer if the referenced
+event is still `due`/`processing`.
+
+**One residual risk documented rather than engineered away:** under snapshot isolation a dispatcher's
+row query is fixed at its snapshot start, so a notification committed by a concurrently-open
+transaction in the gap before the dispatcher commits could be missed by that pass and wait for the
+next enqueue to re-arm. Never lost (the outbox row is durable), only delayed; the window is
+sub-millisecond with M3's synchronous stub providers. Recorded at length in the service's header.
+
+**Event pruning**, added independently since `done` events had always accumulated: `done` kept 1 hour
+(no forensic value — `SchedulerService.dispatch` never re-reads one), `failed` kept 30 days so a
+dead-lettered event's `lastError`/`attempts` outlive a ~3-week round. Implemented as a self-rescheduling
+hourly `eventPrune` event rather than a MongoDB TTL index, because every `GameEvent` timestamp is an
+epoch-ms `Number` by project convention and a TTL index needs a real BSON `Date` — reusing the existing
+scheduler also honours "the `events` collection stays the only scheduler".
+
+**Verification (orchestrator-run).** **1074 tests** (game-core 519, server **357**, web 198), gate
+exit 0, prettier clean. Plus the live before/after measurement above, which is the only evidence that
+actually speaks to this defect.
+
+---
+
+## ✅ M3 — Combat, expansion & trade: COMPLETE (uncommitted, awaiting owner review)
+
+M3.0, M3a, M3b, M3c, M3d and M3e all delivered and verified. §20's acceptance criteria are met for
+every sub-milestone, including **M3e's, which is an executable scenario and was executed live** (see
+the acceptance-run entry above), not signed off on a test count.
+
+**Final gate:** **1074 tests** (game-core 519, server 357, web 198) — up from 522 at the start of M3 —
+`pnpm lint && pnpm typecheck && pnpm test && pnpm build` exit 0 from a `pnpm clean` tree, prettier
+clean across all source globs, no warnings. Every number in this document was produced by an
+orchestrator-run command in-session, never transcribed from a delivery report.
+
+### What shipped
+
+| | |
+|---|---|
+| **M3a** | the full 18-unit roster, training generalized to three buildings, the three-list troop accounting (`troops`/`awayTroops`/`stationedTroops`) that closed M2's in-flight upkeep exploit, hourly lazy starvation |
+| **M3b** | the pure battle engine — `resolveBattle`, the deterministic `(seed, movementId)` roll, loot with the Hidden Cache, the siege pass and its resistance curve — all in `game-core`, zero server code |
+| **M3c** | raid/assault/support send and arrival, the two-document arrival transaction, loot end to end, siege with the Command Center floor and storage clamp, recall/evict, oases (lazy live state, raiding, scouting), beginner protection, `GET /api/movements/incoming` with its Radio Tower tiers |
+| **M3d** | the settler convoy and Influence-gated founding, merchants, `tradeOffers` with deduct-at-creation and the ratio cap, offer acceptance spawning two `trade` movements, the world exchange |
+| **M3e** | the notification outbox + provider interface + in-app/WS + Telegram stub + change-stream resume, the Units tab, the attack flow and protection badges, the incoming panel, report bodies for all eight new kinds, the Market tab and settle flow |
+
+All eleven §15 report kinds exist and render in Russian. All six movement types send and resolve.
+
+### Owner decisions taken during M3
+
+A–D were recorded in the design record's §24 after M3a. **E** (an open offer ties up no merchants —
+they are occupied only on acceptance) and **F** (an expired offer refunds 100 %, clamped, overflow
+lost) were put to the owner during M3d and are recorded above.
+
+### Defects the orchestrator caught that no delivery reported
+
+1. **§18.3 acquisition-order violation** in `recallSupport`/`evictSupport` (M3c.6) — settling is a
+   write, and the two commands are mirror images, so a concurrent recall and evict of the same
+   contingent was guaranteed to grab the pair in opposite orders.
+2. **The integration suite's ephemeral-port flake** (M3c.x) — dismissed twice as "resource contention"
+   until the response was dumped and found to come from a foreign Express server on a recycled port.
+3. **A `MongoMemoryReplSet` port race** (M3e.x2) — and my own wrong first fix for it, reverted after my
+   verification failed 4 of 8 runs where the author's had passed 15 of 15.
+4. **A partial index that had never existed** (M3e.x3) — `$exists: false` is rejected by MongoDB, and
+   Mongoose swallows the failure, so the notification drain had always been a collection scan.
+5. **The dispatcher heartbeat** (M3e.x4) — ~43 000 event documents a day, found only by running the app.
+
+### Known gaps and debt carried out of M3
+
+1. **`GET /api/map` marks a protected settlement, which identifies a recently-joined human** — NPCs are
+   never protected (§19.2), so any correct implementation of §11 has this. Temporary and self-clearing.
+2. **The defence report labels surviving garrison troops "Вернулось" ("returned")** — wrong word for
+   defenders who never left; "выжило" would be right. Cosmetic, unfixed.
+3. **Snapshot-isolation delay in notification dispatch** — a notification committed by a concurrent
+   transaction can be missed by one dispatch pass and wait for the next enqueue. Never lost; documented
+   in `NotificationDispatchStateService`.
+4. **Fifteen concurrent `MongoMemoryReplSet` instances can still fail under very heavy system load** —
+   a hang was observed once at load average 29.6. Absent across 25 runs at normal load.
+5. **NPC names are Latin-script in an all-Cyrillic UI** — §22 lists this as an open question owned by
+   the owner; battle reports now name opponents constantly, so it is more visible than it was.
+6. Carried from M2 and still open: pointer-only tile selection; no WS event when a settlement appears;
+   NPC band membership not stored (M4 must infer it); stale comments referencing the deleted
+   `placement.constants.ts`; nomad settlements and oases sharing a marker colour at 0.5× zoom.
+
+### State of the tree
+
+**Mostly uncommitted, and NOT committed by the orchestrator.** A commit `5bdb89b` ("Add Market module
+with trading functionality…") landed **mid-session at 2026-08-21 20:27**, authored as
+`serhiizghama <zmrser@gmail.com>`, carrying a partial snapshot of M3's server work (the `market/`
+module, the movements DTOs, the map-view widening and related specs — 65 files). The orchestrator did
+not make it and did not authorise it; every subagent brief in this milestone forbade `git commit`
+explicitly. It was either the owner committing from another window (which matches their stated "I
+commit personally" workflow and their other commits' message style) or a delivery that ignored the
+instruction — that cannot be told apart from the repository alone, since an agent committing would
+inherit the same configured identity.
+
+**No work was lost and nothing was mangled.** Committing does not alter working-tree content, and the
+full gate was re-run afterwards from a `pnpm clean` tree: **1074 tests** (game-core 519, server 357,
+web 198), exit 0. The remaining **93 files are still uncommitted**, including all of `apps/web`, the
+notification/dispatcher work, and this document.
+
+The local Docker dev database still holds the acceptance run's fixtures (accounts `Defender`,
+`Raider`, `LiveCheck` and their settlements, plus resolved battles and reports);
+`POST /api/dev/world/regenerate` clears it if a clean world is wanted.

@@ -57,6 +57,8 @@ function settlementFixture(overrides: Partial<SettlementStateView> = {}): Settle
     stationedTroops: [],
     trainingQueue: [],
     influence: 0,
+    merchantsTotal: 0,
+    merchantsBusy: 0,
     serverTime: 0,
     ...overrides,
   };
@@ -150,6 +152,12 @@ function stubMapFetch(
     if (method === 'GET' && url === '/api/movements/mine') {
       return Promise.resolve(jsonResponse(getMovementsMine()));
     }
+    // `MovementsOverlay` (rendered by `MapScreen`) also queries this now (M3e.4) — none of
+    // this file's tests exercise the recall surface, so a stable empty list keeps every
+    // existing scenario unaffected.
+    if (method === 'GET' && url === '/api/movements/stationed') {
+      return Promise.resolve(jsonResponse({ contingents: [] }));
+    }
     if (method === 'GET' && url.startsWith('/api/reports')) {
       return Promise.resolve(
         jsonResponse({ reports: [], nextCursor: null, unreadCount: 0, serverTime: 0 }),
@@ -172,7 +180,13 @@ function renderMapScreen(
   function Wrapper(): ReactElement {
     return (
       <QueryClientProvider client={queryClient}>
-        <MapScreen account={ACCOUNT} settlement={settlement} onNavigateTab={vi.fn()} />
+        <MapScreen
+          account={ACCOUNT}
+          settlement={settlement}
+          onNavigateTab={vi.fn()}
+          settleMode={false}
+          onExitSettleMode={() => {}}
+        />
       </QueryClientProvider>
     );
   }
